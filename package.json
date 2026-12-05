@@ -1,0 +1,17 @@
+{
+  "name": "soil-core-js",
+  "version": "0.1.0",
+  "description": "SOIL client for browsers and Node.js, using JSON over websockets",
+  "type": "module",
+  "private": true,
+  "exports": "./src/index.js",
+  "files": ["src"],
+  "sideEffects": false,
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "build:server": "swift build -c release --package-path test/server",
+    "server": "test/server/.build/release/SoilTestServer 8080 --demo",
+    "example": "node examples/serve.js"
+  }
+}

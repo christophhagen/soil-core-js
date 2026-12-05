@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SOIL dashboard</title>
+    <link rel="stylesheet" href="style.css">
+    <script type="module" src="main.js"></script>
+</head>
+<body>
+    <header>
+        <h1>SOIL dashboard</h1>
+        <span id="status" role="status"></span>
+    </header>
+    <main>
+        <soil-chart path="/demo/temperature" label="Temperature" unit="°C" duration="120" class="wide"></soil-chart>
+        <soil-value path="/demo/counter" label="Counter"></soil-value>
+        <soil-value path="/demo/name" label="Name"></soil-value>
+        <soil-toggle path="/demo/fan" label="Fan"></soil-toggle>
+        <soil-slider path="/demo/setpoint" label="Setpoint" unit="°C" min="15" max="25" step="0.5"></soil-slider>
+    </main>
+</body>
+</html>
