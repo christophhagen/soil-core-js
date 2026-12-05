@@ -84,3 +84,22 @@ test("Path conversion", () => {
     assert.deepStrictEqual(parsePath("/"), []);
     assert.equal(formatPath(["a", "b"]), "/a/b");
 });
+
+test("Unique timestamps", () => {
+    const tree = new SampleTree([new Sample(1, 2), new Sample(2), new Sample(3, 2), new Sample(4), new Sample(5, 1)]);
+    assert.deepStrictEqual(tree.samples.map(({ value }) => value.content), [5, 3, 4]);
+    tree.merge(new SampleTree([new Sample(6, 1)]));
+    assert.deepStrictEqual(tree.samples.map(({ value }) => value.content), [6, 3, 4]);
+});
+
+test("Equivalent names", () => {
+    const composed = "é";
+    const decomposed = "é";
+    const tree = SampleTree.from({ [composed]: 1, [decomposed]: 2 });
+    assert.deepStrictEqual([...tree.children.keys()], [composed]);
+    assert.equal(tree.node([decomposed]).newestValue.content, 2);
+    tree.merge(SampleTree.value(3), [decomposed]);
+    assert.equal(tree.children.size, 1);
+    assert.ok(Value.path([composed]).equals(Value.path([decomposed])));
+    assert.deepStrictEqual([...Value.map({ [composed]: 1, [decomposed]: 2 }).content], [[composed, Value.integer(2)]]);
+});

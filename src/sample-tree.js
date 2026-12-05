@@ -1,4 +1,4 @@
-import { checkPath } from "./path.js";
+import { checkPath, normalizeName } from "./path.js";
 import { now, toSeconds } from "./time.js";
 import { isMapLike, Value } from "./value.js";
 
@@ -45,7 +45,25 @@ export class Sample {
     }
 }
 
-/** A tree of samples */
+/**
+ * Sort samples by time, and keep only one sample for each timestamp.
+ *
+ * Of several samples with the same timestamp (including samples without timestamp), the last one in the input is kept.
+ * @param {Iterable<Sample>} samples
+ * @returns {Sample[]} The samples, oldest first
+ */
+export function uniqueSamples(samples) {
+    // The sort is stable, so the order of samples with the same timestamp is kept
+    const sorted = Array.from(samples).sort(Sample.compare);
+    return sorted.filter((sample, index) => index + 1 === sorted.length || sample.time !== sorted[index + 1].time);
+}
+
+/**
+ * A tree of samples.
+ *
+ * A node holds at most one sample for each timestamp, and child names are normalized (see `normalizeName()`).
+ * Nodes may exist without samples, e.g. in the response to a request with a limit of `0`.
+ */
 export class SampleTree {
 
     /** @type {Sample[]} The samples at this node, oldest first */
@@ -55,12 +73,13 @@ export class SampleTree {
     children;
 
     /**
-     * @param {Iterable<Sample>} [samples]
-     * @param {Map<string, SampleTree>|Object<string, SampleTree>} [children]
+     * @param {Iterable<Sample>} [samples] The samples. Of several samples with the same timestamp, the last one is used.
+     * @param {Map<string, SampleTree>|Object<string, SampleTree>} [children] The child nodes. Of equivalent names, the last one is used.
      */
     constructor(samples = [], children = new Map()) {
-        this.samples = Array.from(samples).sort(Sample.compare);
-        this.children = new Map(children instanceof Map ? children : Object.entries(children));
+        this.samples = uniqueSamples(samples);
+        const entries = children instanceof Map ? children : Object.entries(children);
+        this.children = new Map(Array.from(entries, ([name, child]) => [normalizeName(name), child]));
     }
 
     /** Create a tree with a single value */
@@ -140,7 +159,9 @@ export class SampleTree {
     }
 
     /**
-     * Add all samples of another tree to this tree.
+     * Add all samples and nodes of another tree to this tree.
+     *
+     * Samples of the other tree replace the samples of this tree with the same timestamp.
      * @param {SampleTree} tree
      * @param {import("./path.js").Path} path The path of the other tree, relative to this node
      */
@@ -149,13 +170,14 @@ export class SampleTree {
         for (const name of path) {
             node = node.#child(name);
         }
-        node.samples = node.samples.concat(tree.samples).sort(Sample.compare);
+        node.samples = uniqueSamples(node.samples.concat(tree.samples));
         for (const [name, child] of tree.children) {
             node.#child(name).merge(child);
         }
     }
 
     #child(name) {
+        name = normalizeName(name);
         let child = this.children.get(name);
         if (!child) {
             child = new SampleTree();

@@ -4,7 +4,7 @@
  */
 
 /**
- * Check that a value is a path, and create a copy of it.
+ * Check that a value is a path, and create a normalized copy of it (see `normalizeName()`).
  * @param {Path} path
  * @returns {Path}
  */
@@ -12,7 +12,19 @@ export function checkPath(path) {
     if (!Array.isArray(path) || !path.every((component) => typeof component === "string")) {
         throw new TypeError("A SOIL path must be an array of strings");
     }
-    return [...path];
+    return path.map(normalizeName);
+}
+
+/**
+ * Normalize a name (a path component, child name or map key).
+ *
+ * SOIL treats names that are canonically equivalent in Unicode (e.g. a precomposed `é`, and `e` followed by a combining accent) as the same name.
+ * All names are therefore stored in normalization form C, so that equivalent names are equal.
+ * @param {string} name
+ * @returns {string}
+ */
+export function normalizeName(name) {
+    return name.normalize("NFC");
 }
 
 /**

@@ -1,4 +1,4 @@
-import { checkPath } from "./path.js";
+import { checkPath, normalizeName } from "./path.js";
 
 const INT64_MAX = 2n ** 63n - 1n;
 const INT64_MIN = -(2n ** 63n);
@@ -93,13 +93,16 @@ export class Value {
         return new Value("list", Array.from(values, (element) => Value.from(element)));
     }
 
-    /** @param {Map<string, *>|Object<string, *>} values The elements, converted using `Value.from()` */
+    /**
+     * Create a map. Equivalent keys (see `normalizeName()`) are the same key, and the last occurrence is used.
+     * @param {Map<string, *>|Object<string, *>} values The elements, converted using `Value.from()`
+     */
     static map(values) {
         const entries = values instanceof Map ? values : Object.entries(values);
         const result = new Map();
         for (const [key, value] of entries) {
             if (typeof key !== "string") throw new TypeError("The keys of a map must be strings");
-            result.set(key, Value.from(value));
+            result.set(normalizeName(key), Value.from(value));
         }
         return new Value("map", result);
     }

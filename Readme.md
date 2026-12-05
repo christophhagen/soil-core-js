@@ -31,8 +31,13 @@ const stop = storage.watch(["room", "temperature"], (sample) => {
 | `tree(path, { from, to, depth, limit })` | The samples of a path and all paths below |
 
 Paths are arrays of strings. `from` is exclusive, `to` is inclusive.
-`limit` selects the newest samples if only `to` is set, or if `from` is later than `to`. Otherwise it selects the oldest.
+`limit` selects the newest samples if `from` is not set, or if `from` is later than `to`. Otherwise it selects the oldest.
 Results are always sorted with the oldest samples first.
+With `limit: 0`, the result contains the existing nodes (`tree.children`) without samples.
+
+The server may split its response into several messages.
+If not all of them arrive within the `requestTimeout`, then the data received so far is returned.
+Data that was not requested (other paths, or samples outside of the interval) is dropped.
 
 ```js
 const now = Date.now() / 1000;
@@ -55,11 +60,13 @@ await storage.write(["room", "temperature"], 21.5, { time: new Date() });
 await storage.writeTree(["room"], { light: true, sensor: { temperature: 21.5 } });
 await storage.writeSamples(["room", "temperature"], [new Sample(20, 1700000000), new Sample(21, 1700000060)]);
 await storage.delete(["room", "temperature"], { to: new Date(2020, 0) });
+await storage.delete(["room", "temperature"], { limit: 1 }); // The newest sample
 ```
 
-The returned promises resolve when the server confirms that the data was received.
-Use `{ acknowledge: false }` to only wait until the message is sent.
+SOIL has no acknowledgements, so the returned promises resolve once the message is sent, not when the server has stored the data.
+A read that follows a write may not include the change yet. Read the data again, or observe it, to confirm a change.
 Without a `time`, the server determines the timestamp.
+A path holds one sample per timestamp: Writing a sample with an existing timestamp replaces the previous one.
 
 ### Values
 
@@ -107,7 +114,7 @@ stop();
 Changes are also received for data written by the same client, if the server distributes them.
 
 - The server doesn't notify about deletions.
-- Live samples with timestamps in the future are provided by `watch`, but not by `currentValue`.
+- `watchSamples` doesn't provide samples with timestamps in the future.
 
 ## Connection
 
@@ -120,12 +127,12 @@ storage.close();
 `error` (also available as `storage.error`) is the reason why the last connection attempt failed, e.g. a `SoilAuthenticationError`.
 
 The connection is established again automatically when it's lost, and all subscriptions are restored.
-While not connected, operations wait until they time out (`SoilTimeoutError`).
-If the connection is lost while waiting for a response, then reading is repeated. Writing and deleting fails with a `SoilConnectionError`, because it's unknown if the data arrived.
+While not connected, operations wait until they are sent, or fail when the `requestTimeout` is up (`SoilTimeoutError`).
+If the connection is lost while waiting for a response, then reading is repeated. Writes and deletions that were already sent are not repeated.
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `requestTimeout` | `30` | Seconds to wait for operations |
+| `requestTimeout` | `30` | Seconds to wait for operations to be sent, and for the responses to requests |
 | `authentication` | | Authenticate each connection, see [Authentication](#authentication) |
 | `authenticationTimeout` | `10` | Seconds to wait for the authentication handshake |
 | `unsubscribeDelay` | `1` | Seconds to keep subscriptions without observers |
@@ -221,7 +228,13 @@ let messages = try await connection.acceptAuthentication(using: TokenVerificatio
 For secure websockets, pass a `tlsConfiguration` to `WebSocketServer`, see [soil-websocket-swift](https://github.com/christophhagen/soil-websocket-swift#secure-websockets).
 
 An `ObservingStorage` only has a single receiver, so it can't be shared by multiple connections (only the last one would be notified).
-[Hub.swift](test/server/Sources/SoilTestServer/Hub.swift) shows how multiple clients can observe the same storage.
+To let multiple clients observe the same storage, host a client of a `SharedObservingStorage` for each connection:
+
+```swift
+let shared = SharedObservingStorage(wrapping: storage)
+// For each connection
+let hosted = await HostedObservableStorage(host: await shared.makeClient(), through: messages)
+```
 
 ## Example
 

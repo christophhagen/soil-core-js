@@ -25,6 +25,22 @@ class Collector {
     count(count) { return this.until((items) => items.length >= count); }
 }
 
+/**
+ * Read until a condition is fulfilled.
+ *
+ * SOIL has no acknowledgements, and the server may answer a request before it has stored the data of earlier messages.
+ * @returns The first result that fulfills the condition
+ */
+async function eventually(read, condition = (result) => result) {
+    const end = Date.now() + 5000;
+    for (;;) {
+        const result = await read();
+        if (condition(result)) return result;
+        if (Date.now() > end) throw new Error("Condition not fulfilled in time");
+        await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+}
+
 for (const mode of ["binary", "text"]) {
     describe(`Swift server (${mode} messages)`, { skip: skipWithoutServer }, () => {
 
@@ -56,7 +72,7 @@ for (const mode of ["binary", "text"]) {
                 Value.map({ "": Value.double(-Infinity), key: [1.5] }),
             ];
             await Promise.all(values.map((value, index) => storage.write(["values", `${index}`], value)));
-            const tree = await other.currentTree(["values"]);
+            const tree = await eventually(() => other.currentTree(["values"]), (tree) => tree.children.size === values.length);
             for (const [index, value] of values.entries()) {
                 const result = tree.node([`${index}`]).newestValue;
                 assert.equal(result.type, value.type);
@@ -65,17 +81,10 @@ for (const mode of ["binary", "text"]) {
             }
         });
 
-        test("Values are available when acknowledged", async () => {
-            for (let index = 0; index < 100; index += 1) {
-                await storage.write(["immediate"], index);
-                assert.equal((await storage.currentValue(["immediate"])).content, index);
-            }
-        });
-
         test("Parallel requests", async () => {
             const indices = Array.from({ length: 200 }, (_, index) => index);
             await Promise.all(indices.map((index) => storage.write(["parallel", `${index}`], index)));
-            const values = await Promise.all(indices.map((index) => storage.currentValue(["parallel", `${index}`])));
+            const values = await Promise.all(indices.map((index) => eventually(() => storage.currentValue(["parallel", `${index}`]))));
             assert.deepStrictEqual(values.map(({ content }) => content), indices);
         });
 
@@ -83,35 +92,45 @@ for (const mode of ["binary", "text"]) {
             const path = ["history"];
             await storage.writeSamples(path, [3, 1, 2, 5, 4].map((time) => new Sample(time, time)));
             const read = async (options) => (await storage.samples(path, options)).map(({ time }) => time);
-            assert.deepStrictEqual(await read(), [1, 2, 3, 4, 5]);
+            assert.deepStrictEqual(await eventually(read, (times) => times.length === 5), [1, 2, 3, 4, 5]);
             assert.deepStrictEqual(await read({ from: 1, to: 3 }), [2, 3]);
             assert.deepStrictEqual(await read({ from: 3, to: 1 }), [1, 2]);
-            assert.deepStrictEqual(await read({ limit: 2 }), [1, 2]);
+            // Without interval, the newest samples are selected
+            assert.deepStrictEqual(await read({ limit: 2 }), [4, 5]);
+            assert.deepStrictEqual(await read({ from: 0, limit: 2 }), [1, 2]);
             assert.deepStrictEqual(await read({ to: 4, limit: 2 }), [3, 4]);
             assert.deepStrictEqual(await read({ from: 5, to: 2, limit: 2 }), [3, 4]);
             assert.equal((await storage.currentSample(path, { before: 2.5 })).time, 2);
 
             await storage.delete(path, { from: 1, to: 3 });
-            assert.deepStrictEqual(await read(), [1, 4, 5]);
+            assert.deepStrictEqual(await eventually(read, (times) => times.length < 5), [1, 4, 5]);
             await storage.delete(path);
-            assert.deepStrictEqual(await read(), []);
+            assert.deepStrictEqual(await eventually(read, (times) => times.length === 0), []);
+
+            // Limited deletions select the samples in the same order as requests
+            await storage.writeSamples(path, [1, 2, 3, 4].map((time) => new Sample(time, time)));
+            await eventually(read, (times) => times.length === 4);
+            await storage.delete(path, { limit: 1 });
+            assert.deepStrictEqual(await eventually(read, (times) => times.length < 4), [1, 2, 3]);
+            await storage.delete(path, { from: 0, limit: 1 });
+            assert.deepStrictEqual(await eventually(read, (times) => times.length < 3), [2, 3]);
             assert.equal(await storage.currentValue(["missing", "path"]), null);
         });
 
         test("Timestamps", async () => {
             const time = 1_700_000_000.123456;
             await storage.write(["time"], 1, { time });
-            assert.ok(Math.abs((await storage.currentSample(["time"])).time - time) < 1e-6);
+            assert.ok(Math.abs((await eventually(() => storage.currentSample(["time"]))).time - time) < 1e-6);
             const before = Date.now() / 1000;
             await storage.write(["time"], 2);
-            const sample = await storage.currentSample(["time"]);
+            const sample = await eventually(() => storage.currentSample(["time"]), (sample) => sample.value.content === 2);
             assert.ok(sample.time >= before && sample.time <= Date.now() / 1000 + 0.001);
         });
 
         test("Trees", async () => {
             await storage.writeTree(["tree"], { a: { b: 1, c: "x" }, d: 2 }, { time: 5 });
             assert.deepStrictEqual(
-                Array.from((await other.tree(["tree"])).nodes(), ({ path, samples }) => [path.join("/"), samples[0].value.content]).sort(),
+                Array.from((await eventually(() => other.tree(["tree"]), (tree) => !tree.isEmpty)).nodes(), ({ path, samples }) => [path.join("/"), samples[0].value.content]).sort(),
                 [["a/b", 1], ["a/c", "x"], ["d", 2]],
             );
             assert.ok((await other.tree(["tree"], { depth: 0 })).isEmpty);
@@ -154,6 +173,7 @@ for (const mode of ["binary", "text"]) {
         test("Watching", async () => {
             const values = new Collector();
             await other.write(["watch"], "initial");
+            await eventually(() => storage.currentValue(["watch"]));
             const stop = storage.watch(["watch"], (sample) => values.add(sample?.value.content ?? null));
             await values.count(1);
             for (let index = 0; index < 50; index += 1) {
@@ -168,6 +188,7 @@ for (const mode of ["binary", "text"]) {
             const updates = new Collector();
             const time = Date.now() / 1000;
             await other.writeSamples(["series"], [-100, -5, -4].map((offset) => new Sample(offset, time + offset)));
+            await eventually(() => storage.samples(["series"]), (samples) => samples.length === 3);
             const stop = storage.watchSamples(["series"], (samples) => updates.add([...samples.map(({ value }) => value.content)]), { duration: 60 });
             await updates.count(1);
             await other.write(["series"], -3, { time: time - 3 });
@@ -210,7 +231,7 @@ test("Reconnection", { skip: skipWithoutServer }, async () => {
 
 test("Connection to an unavailable server", async () => {
     const storage = connect("ws://127.0.0.1:1/soil", { minReconnectDelay: 0.01, requestTimeout: 0.1 });
-    await assert.rejects(storage.currentValue(["a"]), /timed out/);
+    await assert.rejects(storage.currentValue(["a"]), /could not be sent in time/);
     assert.equal(storage.status, "connecting");
     storage.close();
     assert.throws(() => connect("not a url"), { name: "SyntaxError" });

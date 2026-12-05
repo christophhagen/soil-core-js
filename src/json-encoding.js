@@ -1,7 +1,7 @@
 import { SoilEncodingError } from "./errors.js";
 import { Message, MessageType } from "./message.js";
 import { Sample, SampleTree } from "./sample-tree.js";
-import { now } from "./time.js";
+import { normalizeName } from "./path.js";
 import { Value } from "./value.js";
 
 const MESSAGE_TYPES = new Set(Object.values(MessageType));
@@ -12,6 +12,8 @@ const MESSAGE_TYPES = new Set(Object.values(MessageType));
  * Received integers that don't fit into 64 bits are clamped, and doubles that are too large become infinity.
  * Integers which are not safe in JavaScript are preserved as `bigint`,
  * if the JavaScript engine provides the source text to `JSON.parse` (otherwise they lose precision).
+ * The same applies to `id`, `count` and `depth`, which are converted to numbers, and negative counts and depths become zero.
+ * Received binary messages must be valid UTF-8.
  */
 export class JsonEncoding {
 
@@ -33,13 +35,16 @@ export class JsonEncoding {
      */
     decode(data) {
         try {
-            const text = typeof data === "string" ? data : new TextDecoder().decode(data);
+            const text = typeof data === "string" ? data : UTF8.decode(data);
             return decodeMessage(parse(text));
         } catch (error) {
             throw new SoilEncodingError(`Failed to decode message: ${error.message}`, { cause: error });
         }
     }
 }
+
+/** Rejects invalid UTF-8, since other encodings are not supported */
+const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
 // MARK: Encoding
 //
@@ -66,8 +71,7 @@ function pushTree(tree, fields, canUseRoot = true) {
     } else if (tree.samples.length > 0) {
         const samples = tree.samples.map((sample) => {
             const sampleFields = [];
-            // The time is required for samples in a list
-            pushSample(sample.withTimeSet(), sampleFields);
+            pushSample(sample, sampleFields);
             return object(sampleFields);
         });
         fields.push(field("samples", array(samples)));
@@ -166,14 +170,16 @@ function decodeMessage(json) {
     const fields = checkObject(json);
     const type = "message" in fields ? checkString(fields.message) : MessageType.data;
     if (!MESSAGE_TYPES.has(type)) throw new TypeError(`Unknown message type '${type}'`);
+    const isData = type === MessageType.data;
     return new Message({
         type,
         path: "path" in fields ? decodePath(fields.path) : [],
-        data: decodeTree(fields),
-        count: decodeInteger(fields, "count"),
-        depth: decodeInteger(fields, "depth"),
-        // If a value is present, then the time belongs to the sample
-        time: "value" in fields ? null : decodeTime(fields, "time"),
+        // Data fields are ignored in other messages
+        data: isData ? decodeTree(fields) : new SampleTree(),
+        count: decodeInteger(fields, "count", { isCount: true }),
+        depth: decodeInteger(fields, "depth", { isCount: true }),
+        // If a sample is present, then the time belongs to the sample
+        time: isData && hasSample(fields) ? null : decodeTime(fields, "time"),
         end: decodeTime(fields, "end"),
         id: decodeInteger(fields, "id"),
     });
@@ -181,48 +187,60 @@ function decodeMessage(json) {
 
 function decodeTree(json) {
     const fields = checkObject(json);
-    const samples = "samples" in fields ? checkArray(fields.samples).map(decodeListedSample) : [];
-    if ("value" in fields) samples.push(decodeSample(fields));
+    const samples = [];
+    // The `value` is the first sample of the node, so that an entry of `samples` with the same timestamp replaces it
+    if (hasSample(fields)) samples.push(decodeSample(fields));
+    if ("samples" in fields) {
+        for (const sample of checkArray(fields.samples)) {
+            // Objects without a sample are ignored
+            if (hasSample(checkObject(sample))) samples.push(decodeSample(sample));
+        }
+    }
     const children = new Map();
     if ("children" in fields) {
+        // Equivalent names are normalized by the tree, so that the last one is used
         for (const [name, child] of Object.entries(checkObject(fields.children))) {
-            children.set(name, decodeTree(child));
+            children.set(normalizeName(name), decodeTree(child));
         }
     }
     return new SampleTree(samples, children);
 }
 
-function decodeListedSample(json) {
-    const fields = checkObject(json);
-    if (!("value" in fields)) throw new TypeError("Missing value in sample");
-    if (!("time" in fields)) throw new TypeError("Missing time in sample");
-    return decodeSample(fields);
+/** An object contains a sample if it has a `value`, or the type `null` */
+function hasSample(fields) {
+    if ("value" in fields) return true;
+    if (!("type" in fields)) return false;
+    if (fields.type !== "null") throw new TypeError("Missing value for the type");
+    return true;
 }
 
 function decodeSample(fields) {
     const type = "type" in fields ? checkString(fields.type) : undefined;
-    return new Sample(decodeValue(fields.value, type), decodeTime(fields, "time"));
+    // A missing value is `null`, which is only allowed with the type `null`
+    return new Sample(decodeValue("value" in fields ? fields.value : null, type), decodeTime(fields, "time"));
 }
 
 function decodeValue(json, type) {
     switch (type) {
         case undefined:
             if (json === null) return Value.null;
+            if (typeof json === "boolean") return Value.integer(json ? 1 : 0);
             if (typeof json === "number" || typeof json === "bigint") return Value.double(Number(json));
             if (typeof json === "string") return Value.string(json);
             // Lists and maps always have a type, so an untyped array is a path
             if (Array.isArray(json)) return Value.path(json);
             throw new TypeError("Invalid value");
-        case "null": return Value.null;
+        case "null":
+            if (json !== null) throw new TypeError("Invalid value for the type null");
+            return Value.null;
         case "integer":
-            if (typeof json !== "bigint" && !Number.isInteger(json) && json !== Infinity && json !== -Infinity) {
-                throw new TypeError("Invalid integer");
-            }
-            return Value.clampedInteger(json);
+            if (typeof json === "boolean") return Value.integer(json ? 1 : 0);
+            return Value.clampedInteger(checkInteger(json));
         case "double": return Value.double(decodeDouble(json));
         case "string": return Value.string(json);
         case "data": return Value.data(fromBase64(checkString(json)));
-        case "path": return Value.path(json);
+        // Text is a path with a single component
+        case "path": return Value.path(typeof json === "string" ? [json] : json);
         case "list": return decodeList(checkArray(json));
         case "map": return decodeMap(checkArray(json));
         default: throw new TypeError(`Unknown value type '${type}'`);
@@ -257,10 +275,24 @@ function decodeMap(json) {
     return Value.map(values);
 }
 
-function decodeInteger(fields, key) {
+/** Accept integers, including numbers that are too large for 64 bits (which are clamped later) */
+function checkInteger(json) {
+    if (typeof json !== "bigint" && !Number.isInteger(json) && json !== Infinity && json !== -Infinity) {
+        throw new TypeError("Invalid integer");
+    }
+    return json;
+}
+
+/**
+ * Decode `id`, `count` or `depth`, clamped to 64 bits.
+ * Large values may lose precision, since they are converted to numbers.
+ * @param {boolean} [options.isCount] Negative values are treated as zero
+ */
+function decodeInteger(fields, key, { isCount = false } = {}) {
     if (!(key in fields)) return null;
-    if (!Number.isSafeInteger(fields[key])) throw new TypeError(`Invalid integer for '${key}'`);
-    return fields[key];
+    const value = Number(Value.clampedInteger(checkInteger(fields[key])).content);
+    // Also replaces `-0`
+    return isCount && value <= 0 ? 0 : value;
 }
 
 function decodeTime(fields, key) {
@@ -272,7 +304,7 @@ function decodeTime(fields, key) {
 }
 
 function decodePath(json) {
-    return checkArray(json).map(checkString);
+    return checkArray(json).map((component) => normalizeName(checkString(component)));
 }
 
 function checkObject(json) {

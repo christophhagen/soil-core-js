@@ -39,22 +39,29 @@ const settle = () => sleep(0);
 
 describe("Reading", () => {
 
-    test("Responses are combined in any order", async () => {
+    test("Responses are combined in any order, and filtered", async () => {
         const { connection, storage } = create();
         const result = storage.tree(["a"], { from: 5, to: new Date(10_000), limit: 3, depth: 2 });
         const [request] = connection.take();
         assert.deepStrictEqual({ ...request, data: null }, {
             type: MessageType.request, path: ["a"], time: 5, end: 10, count: 3, depth: 2, id: 1, data: null,
         });
-        connection.receive(Message.tree(SampleTree.value(2, 8), ["a", "c"], { id: 1, count: 2 }));
-        // Ignored: not requested, too deep, different id
-        connection.receive(Message.tree(SampleTree.value(0, 8), ["x"], { id: 1, count: 2 }));
-        connection.receive(Message.tree(SampleTree.value(0, 8), ["a", "b", "c", "d"], { id: 1, count: 2 }));
-        connection.receive(Message.tree(SampleTree.value(0, 8), ["a"], { id: 9, count: 2 }));
-        connection.receive(Message.tree(new SampleTree([new Sample(1, 7), new Sample(0, 6)]), ["a"], { id: 1, count: 2 }));
+        const respond = (tree, path, id = 1) => connection.receive(Message.tree(tree, path, { id, count: 5 }));
+        respond(SampleTree.value(2, 8), ["a", "c"]);
+        // Counted, but the data is dropped: not requested, too deep
+        respond(SampleTree.value(0, 8), ["x"]);
+        respond(SampleTree.value(0, 8), ["a", "b", "c", "d"]);
+        // A different request
+        respond(SampleTree.value(0, 8), ["a"], 9);
+        // Only the requested part of a tree above the requested path
+        respond(SampleTree.from({ a: { e: 3, b: { c: { d: 0 } } }, x: 0 }, 9), []);
+        // Samples outside of the interval are dropped, and the oldest three are selected
+        respond(new SampleTree([new Sample(1, 7), new Sample(0, 6), new Sample(0, 9), new Sample(0, 11), new Sample(0, 5)]), ["a"]);
         const tree = await result;
-        assert.deepStrictEqual(tree.samples.map(({ time }) => time), [6, 7]);
+        assert.deepStrictEqual(tree.samples.map(({ time }) => time), [6, 7, 9]);
         assert.equal(tree.node(["c"]).newestValue.content, 2);
+        assert.equal(tree.node(["e"]).newestValue.content, 3);
+        assert.deepStrictEqual(Array.from(tree.nodes(), ({ path }) => path.join("/")).sort(), ["", "c", "e"]);
     });
 
     test("Missing values", async () => {
@@ -64,27 +71,54 @@ describe("Reading", () => {
         assert.equal(await result, null);
     });
 
-    test("Incomplete responses time out", async () => {
+    test("Incomplete responses deliver the received data", async () => {
         const { connection, storage } = create({ requestTimeout: 0.01 });
         let updates = 0;
         storage.observe([], () => { updates += 1; });
         const result = storage.tree([]);
         connection.receive(Message.tree(SampleTree.value(1, 1), ["a"], { id: 1, count: 2 }));
-        await assert.rejects(result, SoilTimeoutError);
-        // Late responses are not distributed to observers
+        assert.equal((await result).node(["a"]).newestValue.content, 1);
+        // Late responses are dropped, and not distributed to observers
         connection.receive(Message.tree(SampleTree.value(1, 1), ["b"], { id: 1, count: 2 }));
         assert.equal(updates, 0);
     });
 
-    test("Current values are determined when connected", async () => {
-        const { connection, storage } = create({ open: false });
+    test("Excess responses are dropped", async () => {
+        const { connection, storage } = create();
+        let updates = 0;
+        storage.observe([], () => { updates += 1; });
+        const result = storage.tree([]);
+        // A single message without count is a complete response
+        connection.receive(Message.tree(SampleTree.value(1, 1), ["a"], { id: 1 }));
+        connection.receive(Message.tree(SampleTree.value(1, 1), ["b"], { id: 1 }));
+        assert.deepStrictEqual(Array.from((await result).nodes(), ({ path }) => path), [["a"]]);
+        assert.equal(updates, 0);
+    });
+
+    test("Current values", async () => {
+        const { connection, storage } = create();
         const result = storage.currentSample(["a"]);
-        await sleep(0.05);
-        const connected = Date.now() / 1000;
-        connection.open();
-        assert.ok(connection.sent[0].end >= connected);
-        connection.receive(Message.tree(SampleTree.value(1, 1), ["a"], { id: 1, count: 1 }));
-        assert.equal((await result).time, 1);
+        const [request] = connection.take();
+        assert.deepStrictEqual([request.time, request.end, request.count, request.depth], [null, null, 1, 0]);
+        // The newest sample is selected, even if the remote sends more
+        connection.receive(Message.tree(new SampleTree([new Sample(1, 1), new Sample(2, 2)]), ["a"], { id: 1, count: 1 }));
+        assert.equal((await result).time, 2);
+
+        const before = storage.currentSample(["a"], { before: 5 });
+        assert.deepStrictEqual([connection.sent[0].time, connection.sent[0].end], [null, 5]);
+        connection.receive(Message.tree(new SampleTree([new Sample(1, 4), new Sample(2, 6)]), ["a"], { id: 2, count: 1 }));
+        assert.equal((await before).time, 4);
+    });
+
+    test("Structure without samples", async () => {
+        const { connection, storage } = create();
+        const result = storage.tree(["a"], { limit: 0, depth: 1 });
+        assert.equal(connection.sent[0].count, 0);
+        connection.receive(Message.tree(SampleTree.from({ b: { c: 1 }, d: {} }, 1), ["a"], { id: 1, count: 1 }));
+        const tree = await result;
+        assert.ok(tree.isEmpty);
+        assert.deepStrictEqual([...tree.children.keys()], ["b", "d"]);
+        assert.equal(tree.node(["b", "c"]), null);
     });
 
     test("Requests are repeated after reconnecting", async () => {
@@ -111,37 +145,30 @@ describe("Reading", () => {
 
 describe("Writing", () => {
 
-    test("Waits for the acknowledgement", async () => {
+    test("Writes finish once sent", async () => {
         const { connection, storage } = create();
-        let isDone = false;
-        const result = storage.write(["a"], Value.double(5), { time: 3 }).then(() => { isDone = true; });
-        await settle();
-        assert.ok(!isDone);
+        await storage.write(["a"], Value.double(5), { time: 3 });
         const [message] = connection.take();
-        assert.deepStrictEqual(message, new Message({ path: ["a"], data: SampleTree.value(Value.double(5), 3), id: 1 }));
-        connection.receive(new Message({ path: ["a"], id: 1 }));
-        await result;
-    });
-
-    test("Without acknowledgement", async () => {
-        const { connection, storage } = create({ open: false });
-        const result = storage.write(["a"], 1, { acknowledge: false });
-        connection.open();
-        await result;
-        assert.equal(connection.sent[0].id, null);
+        // No id, since there are no acknowledgements
+        assert.deepStrictEqual(message, new Message({ path: ["a"], data: SampleTree.value(Value.double(5), 3) }));
     });
 
     test("Operations are sent in order once connected", async () => {
         const { connection, storage } = create({ open: false });
         storage.observe(["x"], () => {}, { depth: 1 });
-        const write = storage.write(["a"], 1);
-        const deletion = storage.delete(["a"], { to: 5, depth: 0 });
+        let isDone = false;
+        const operations = Promise.all([
+            storage.write(["a"], 1),
+            storage.delete(["a"], { to: 5, depth: 0, limit: 2 }),
+        ]).then(() => { isDone = true; });
+        await settle();
+        assert.ok(!isDone);
         assert.equal(connection.sent.length, 0);
         connection.open();
+        await operations;
         assert.deepStrictEqual(connection.types, ["include", "data", "delete"]);
-        connection.receive(new Message({ path: ["a"], id: 1 }));
-        connection.receive(new Message({ path: ["a"], id: 2 }));
-        await Promise.all([write, deletion]);
+        const deletion = connection.sent[2];
+        assert.deepStrictEqual([deletion.path, deletion.time, deletion.end, deletion.depth, deletion.count, deletion.id], [["a"], null, 5, 0, 2, null]);
     });
 
     test("Expired writes are not sent later", async () => {
@@ -151,21 +178,23 @@ describe("Writing", () => {
         assert.equal(connection.sent.length, 0);
     });
 
-    test("Unconfirmed writes fail when the connection is lost", async () => {
+    test("Sent writes are not repeated after reconnecting", async () => {
         const { connection, storage } = create();
-        const result = storage.write(["a"], 1);
+        await storage.write(["a"], 1);
         connection.drop();
-        await assert.rejects(result, SoilConnectionError);
+        // Kept until reconnected
+        const write = storage.write(["b"], 1);
         connection.open();
-        assert.deepStrictEqual(connection.types, ["data"]);
+        await write;
+        assert.deepStrictEqual(connection.sent.map(({ path }) => path), [["a"], ["b"]]);
     });
 
     test("Infinite timeouts don't expire immediately", async () => {
         const { connection, storage } = create();
-        const result = storage.write(["a"], 1, { timeout: Infinity });
+        const result = storage.tree(["a"], { timeout: Infinity });
         await sleep(0.01);
-        connection.receive(new Message({ path: ["a"], id: 1 }));
-        await result;
+        connection.receive(Message.tree(SampleTree.value(1, 1), ["a"], { id: 1, count: 1 }));
+        assert.equal((await result).newestValue.content, 1);
     });
 
     test("Errors", async () => {
@@ -192,6 +221,8 @@ describe("Observation", () => {
         connection.update(["b"], 1);
         connection.receive(Message.tree(SampleTree.from({ a: { b: 1, c: { d: 1 } }, b: 1 }), []));
         connection.receive(Message.tree(SampleTree.from({ b: 1 }), []));
+        // Responses are not distributed
+        connection.receive(Message.tree(SampleTree.value(1), ["a"], { id: 5, count: 1 }));
         assert.deepStrictEqual(received, [["a"], ["a/b"], ["a/b"]]);
     });
 
@@ -302,7 +333,9 @@ describe("Watching", () => {
     });
 
     test("Errors are reported", async () => {
-        const { storage } = create({ requestTimeout: 0.01 });
+        const { connection, storage } = create({ requestTimeout: 0.01 });
+        // The socket is closing, so the request can't be sent
+        connection.isOpen = false;
         const error = await new Promise((resolve) => storage.watch(["a"], () => {}, { onError: resolve }));
         assert.ok(error instanceof SoilTimeoutError);
     });
@@ -330,6 +363,7 @@ describe("Watching", () => {
 
     test("Sample history continues if loading fails", async () => {
         const { connection, storage } = create({ requestTimeout: 0.01 });
+        connection.isOpen = false;
         let values = [];
         await new Promise((resolve) => {
             storage.watchSamples(["a"], (samples) => { values = samples.map(({ value }) => value.content); }, { onError: resolve });
@@ -366,7 +400,7 @@ describe("Connection", () => {
     test("Operations started by status callbacks are only sent once", async () => {
         const { connection, storage } = create({ open: false });
         storage.onStatus((status) => {
-            if (status === "connected") storage.write(["a"], 1, { acknowledge: false });
+            if (status === "connected") storage.write(["a"], 1);
         });
         connection.open();
         await settle();

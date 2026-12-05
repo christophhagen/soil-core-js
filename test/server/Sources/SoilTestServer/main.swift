@@ -56,11 +56,12 @@ func testCertificates() throws -> TLSConfiguration {
     return .makeServerConfiguration(certificateChain: certificates.map { .certificate($0) }, privateKey: .privateKey(key))
 }
 
-let hub = Hub(storage: InMemoryStorage())
+let storage = InMemoryStorage()
+/// Distributes the data to all connected clients, according to their subscriptions
+let shared = SharedObservingStorage(wrapping: storage)
 
 if arguments.contains("--demo") {
     Task {
-        let storage = hub.storage
         await storage.accept(.string("SOIL demo"), for: ["demo", "name"], at: .current()).wait()
         await storage.accept(.double(21), for: ["demo", "setpoint"], at: .current()).wait()
         await storage.accept(.integer(1), for: ["demo", "fan"], at: .current()).wait()
@@ -72,6 +73,8 @@ if arguments.contains("--demo") {
             let time = now + offset
             await storage.accept(.double(temperature(time)), for: ["demo", "temperature"], at: .init(timeIntervalSince1970: time)).wait()
         }
+        // Writes through a client, so that the data is distributed
+        let writer = await shared.makeClient()
         var counter = 0
         while true {
             let time = Date()
@@ -80,7 +83,7 @@ if arguments.contains("--demo") {
                 "temperature": ImmutableSampleTree(value: .double(temperature(time.timeIntervalSince1970)), timestamp: time),
                 "counter": ImmutableSampleTree(value: .integer(counter), timestamp: time),
             ])
-            await hub.store(tree, for: ["demo"])
+            await writer.accept(tree, for: ["demo"]).wait()
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
     }
@@ -103,16 +106,15 @@ for await connection in server.connections {
         guard let messages = try? await authentication.accept(connection) else {
             return
         }
-        let client = ClientStorage(hub: hub)
+        // Removed from the shared storage when deallocated
+        let client = await shared.makeClient()
         let hosted = await HostedObservableStorage(host: client, through: messages)
-        await hub.add(client)
         // Keep the hosted storage alive until the connection closes
         await withCheckedContinuation { continuation in
             Task {
                 await connection.onClose { continuation.resume() }
             }
         }
-        await hub.remove(client)
         withExtendedLifetime(hosted) { }
     }
 }

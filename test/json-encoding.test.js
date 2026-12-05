@@ -84,12 +84,47 @@ describe("JSON encoding", () => {
         assert.equal(encoding.encode(new Message({ data: SampleTree.value("\ud83d") })), '{"value":"�"}');
     });
 
-    test("Samples without time in a list use the current time", () => {
-        const before = Date.now() / 1000;
+    test("Samples without time in a list keep the missing time", () => {
         const tree = new SampleTree([new Sample(1), new Sample(2, 5)]);
-        const { samples } = encoding.decode(encoding.encode(new Message({ data: tree }))).data;
-        assert.equal(samples[0].time, 5);
-        assert.ok(samples[1].time >= before);
+        const json = encoding.encode(new Message({ data: tree }));
+        assert.equal(json, '{"samples":[{"type":"integer","value":2,"time":5},{"type":"integer","value":1}]}');
+        assert.deepStrictEqual(encoding.decode(json).data, tree);
+    });
+
+    test("Decoding rules", () => {
+        assertValue(value('{"value": true}'), Value.integer(1));
+        assertValue(value('{"value": false, "type": "integer"}'), Value.integer(0));
+        assertValue(value('{"type": "null"}'), Value.null);
+        assertValue(value('{"value": "a", "type": "path"}'), Value.path(["a"]));
+        // Message time, since there's no sample
+        assert.equal(encoding.decode('{"time": 5}').time, 5);
+        assert.equal(encoding.decode('{"time": 5, "type": "null"}').time, null);
+        // Negative counts and depths are zero, large numbers are clamped
+        const message = encoding.decode('{"message": "read", "count": -2, "depth": -0, "id": -3}');
+        assert.deepStrictEqual([message.count, message.depth, message.id], [0, 0, -3]);
+        assert.equal(encoding.decode('{"count": 1e30, "id": -99999999999999999999}').count, 2 ** 63);
+        // Data fields are ignored in other messages
+        assert.ok(encoding.decode('{"message": "read", "type": "integer", "time": 2}').data.isEmpty);
+        assert.equal(encoding.decode('{"message": "read", "value": 1, "time": 2}').time, 2);
+        // Objects without a sample are ignored
+        assert.deepStrictEqual(encoding.decode('{"samples": [{"time": 1}, {"type": "null", "time": 2}]}').data.samples, [new Sample(null, 2)]);
+    });
+
+    test("Unique timestamps", () => {
+        // The `value` is the first sample, regardless of its position
+        const tree = encoding.decode('{"samples": [{"value": 2, "time": 1}, {"value": 3, "time": 1}, {"value": 4}, {"value": 5}], "value": 1, "time": 1}').data;
+        assert.deepStrictEqual(tree.samples, [new Sample(Value.double(3), 1), new Sample(Value.double(5))]);
+    });
+
+    test("Equivalent names", () => {
+        const composed = "\u00e9";
+        const decomposed = "e\u0301";
+        const message = encoding.decode(`{"path": ["${decomposed}"], "children": {"${composed}": {"value": 1}, "${decomposed}": {"value": 2}}, "value": ["${decomposed}"]}`);
+        assert.deepStrictEqual(message.path, ["\u00e9"]);
+        assert.deepStrictEqual([...message.data.children.keys()], ["\u00e9"]);
+        assert.equal(message.data.node(["e\u0301"]).newestValue.content, 2);
+        assert.ok(message.data.newestValue.equals(Value.path(["\u00e9"])));
+        assertValue(value(`{"type": "map", "value": ["${composed}", "integer", 1, "${decomposed}", "integer", 2]}`), Value.map({ "\u00e9": 2 }));
     });
 
     test("Message time together with a sample", () => {
@@ -116,14 +151,16 @@ describe("JSON encoding", () => {
 
     test("Invalid messages", () => {
         for (const json of [
-            "", "{", "[]", "null", '{"value": true}', '{"value": {}}', '{"value": 1, "type": "unknown"}', '{"message": "unknown"}',
-            '{"samples": [{"value": 1}]}', '{"samples": [{"time": 1}]}', '{"path": [1]}', '{"path": null}', '{"value": ["integer"], "type": "list"}',
+            "", "{", "[]", "null", '{"value": {}}', '{"type": "integer"}', '{"value": 1, "type": "null"}', '{"value": true, "type": "double"}', '{"value": 1, "type": "unknown"}', '{"message": "unknown"}',
+            '{"samples": [{"type": "string"}]}', '{"samples": [1]}', '{"path": [1]}', '{"path": null}', '{"value": ["integer"], "type": "list"}',
             '{"value": ["integer", 1]}', '{"value": 3.5, "type": "integer"}', '{"value": "1.5", "type": "double"}', '{"value": "%", "type": "data"}',
-            '{"count": 9223372036854775808}', '{"id": 1.5}', '{"time": 1e400}', '{"time": null}', '{"children": []}', '{"children": {"a": 1}}',
+            '{"count": "1"}', '{"id": 1.5}', '{"time": 1e400}', '{"time": null}', '{"children": []}', '{"children": {"a": 1}}',
             `{"type": "list", "value": ${'["list",'.repeat(100_000)}[]${"]".repeat(100_000)}}`,
         ]) {
             assert.throws(() => encoding.decode(json), SoilEncodingError, json.slice(0, 100));
         }
+        // Invalid UTF-8
+        assert.throws(() => encoding.decode(new Uint8Array([0x7b, 0x7d, 0xff])), SoilEncodingError);
     });
 
     test("Invalid numbers in messages", () => {
