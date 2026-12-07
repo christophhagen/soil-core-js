@@ -208,12 +208,12 @@ It exchanges messages with `await handshake.send({ type: "...", ... })` and `awa
 
 ## Server
 
-Host an observable storage for each connection, using `JsonEncoding` (binary and text messages both work):
+Host an observable storage for each connection, using `JsonMessageEncoding` (binary and text messages both work):
 
 ```swift
 let server = try await WebSocketServer(port: 8080, path: "/soil")
 for await connection in server.connections {
-    let messages = await connection.apply(encoding: JsonEncoding())
+    let messages = await connection.apply(encoding: JsonMessageEncoding())
     let hosted = await HostedObservableStorage(host: storage, through: messages)
     // Keep `hosted` alive for as long as the connection is used
 }
@@ -222,7 +222,7 @@ for await connection in server.connections {
 To authenticate clients, use `acceptAuthentication` instead of `apply(encoding:)`:
 
 ```swift
-let messages = try await connection.acceptAuthentication(using: TokenVerification(token: "secret"), encoding: JsonEncoding())
+let messages = try await connection.acceptAuthentication(using: TokenVerification(token: "secret"), encoding: JsonMessageEncoding())
 ```
 
 For secure websockets, pass a `tlsConfiguration` to `WebSocketServer`, see [soil-websocket-swift](https://github.com/christophhagen/soil-websocket-swift#secure-websockets).

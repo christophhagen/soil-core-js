@@ -38,12 +38,12 @@ enum Authentication {
     func accept(_ connection: WebSocketConnection) async throws -> any MessageConnection {
         switch self {
         case .none:
-            return await connection.apply(encoding: JsonEncoding())
+            return await connection.apply(encoding: JsonMessageEncoding())
         case .token(let token):
-            return try await connection.acceptAuthentication(using: TokenVerification(token: token), encoding: JsonEncoding())
+            return try await connection.acceptAuthentication(using: TokenVerification(token: token), encoding: JsonMessageEncoding())
         case .key(let identity, let key):
             let verification = ChallengeResponseVerification(keys: { $0 == identity ? key : nil })
-            return try await connection.acceptAuthentication(using: verification, encoding: JsonEncoding())
+            return try await connection.acceptAuthentication(using: verification, encoding: JsonMessageEncoding())
         }
     }
 }
@@ -79,9 +79,9 @@ if arguments.contains("--demo") {
         while true {
             let time = Date()
             counter += 1
-            let tree = ImmutableSampleTree(samples: [], children: [
-                "temperature": ImmutableSampleTree(value: .double(temperature(time.timeIntervalSince1970)), timestamp: time),
-                "counter": ImmutableSampleTree(value: .integer(counter), timestamp: time),
+            let tree = SampleTree(samples: [], children: [
+                "temperature": SampleTree(value: .double(temperature(time.timeIntervalSince1970)), timestamp: time),
+                "counter": SampleTree(value: .integer(counter), timestamp: time),
             ])
             await writer.accept(tree, for: ["demo"]).wait()
             try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -90,31 +90,48 @@ if arguments.contains("--demo") {
 }
 
 let isSecure = arguments.contains("--tls")
-let server = try await WebSocketServer(
-    host: "127.0.0.1",
-    port: port,
-    path: "/soil",
-    configuration: configuration,
-    tlsConfiguration: isSecure ? try testCertificates() : nil
-)
+let tlsConfiguration = isSecure ? try testCertificates() : nil
+func startServer(host: String, port: Int) async throws -> WebSocketServer {
+    try await WebSocketServer(host: host, port: port, path: "/soil", configuration: configuration, tlsConfiguration: tlsConfiguration)
+}
+// Listen on the loopback addresses of IPv4 and IPv6 (with the same port), since `localhost` may resolve to either one first
+// (e.g. `::1` on Linux), and clients don't always try the other address.
+let server = try await startServer(host: "127.0.0.1", port: port)
+let servers: [WebSocketServer]
+do {
+    servers = [server, try await startServer(host: "::1", port: server.port ?? port)]
+} catch {
+    // IPv6 may be disabled
+    FileHandle.standardError.write(Data("Not listening on IPv6 (::1): \(error)\n".utf8))
+    servers = [server]
+}
 print("Listening on \(isSecure ? "wss" : "ws")://127.0.0.1:\(server.port ?? 0)/soil")
 fflush(nil)  // Flushes all streams; `stdout` is a mutable global on Linux (Glibc), rejected by Swift 6
 
-for await connection in server.connections {
-    Task {
-        // The connection is closed if the authentication fails
-        guard let messages = try? await authentication.accept(connection) else {
-            return
+/// Host the storage for a client, until the connection closes
+func handle(_ connection: WebSocketConnection) async {
+    // The connection is closed if the authentication fails
+    guard let messages = try? await authentication.accept(connection) else {
+        return
+    }
+    // Removed from the shared storage when deallocated
+    let client = await shared.makeClient()
+    let hosted = await HostedObservableStorage(host: client, through: messages)
+    // Keep the hosted storage alive until the connection closes
+    await withCheckedContinuation { continuation in
+        Task {
+            await connection.onClose { continuation.resume() }
         }
-        // Removed from the shared storage when deallocated
-        let client = await shared.makeClient()
-        let hosted = await HostedObservableStorage(host: client, through: messages)
-        // Keep the hosted storage alive until the connection closes
-        await withCheckedContinuation { continuation in
-            Task {
-                await connection.onClose { continuation.resume() }
+    }
+    withExtendedLifetime(hosted) { }
+}
+
+await withTaskGroup(of: Void.self) { group in
+    for server in servers {
+        group.addTask {
+            for await connection in server.connections {
+                Task { await handle(connection) }
             }
         }
-        withExtendedLifetime(hosted) { }
     }
 }

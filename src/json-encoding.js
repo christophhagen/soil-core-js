@@ -7,7 +7,7 @@ import { Value } from "./value.js";
 const MESSAGE_TYPES = new Set(Object.values(MessageType));
 
 /**
- * The SOIL JSON message encoding, compatible with `JsonEncoding` of soil-core-swift.
+ * The SOIL JSON message encoding, compatible with `JsonMessageEncoding` of soil-core-swift.
  *
  * Received integers that don't fit into 64 bits are clamped, and doubles that are too large become infinity.
  * Integers which are not safe in JavaScript are preserved as `bigint`,
