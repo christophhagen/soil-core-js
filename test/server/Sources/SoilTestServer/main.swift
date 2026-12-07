@@ -98,7 +98,7 @@ let server = try await WebSocketServer(
     tlsConfiguration: isSecure ? try testCertificates() : nil
 )
 print("Listening on \(isSecure ? "wss" : "ws")://127.0.0.1:\(server.port ?? 0)/soil")
-fflush(stdout)
+fflush(nil)  // Flushes all streams; `stdout` is a mutable global on Linux (Glibc), rejected by Swift 6
 
 for await connection in server.connections {
     Task {
