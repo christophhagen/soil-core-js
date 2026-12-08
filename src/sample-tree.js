@@ -31,9 +31,20 @@ export class Sample {
         return this.time === null ? new Sample(this.value, now()) : this;
     }
 
-    /** @param {Sample} other */
-    equals(other) {
-        return this.time === other.time && this.value.equals(other.value);
+    /**
+     * Compare two samples.
+     * @param {Sample} other
+     * @param {Object} [options]
+     * @param {number} [options.timeTolerance] The maximum difference between the timestamps, in seconds (default: 0),
+     *   e.g. for samples that passed through an encoding with a lower precision
+     */
+    equals(other, { timeTolerance = 0 } = {}) {
+        return timesAreEqual(this.time, other.time, timeTolerance) && this.value.equals(other.value);
+    }
+
+    /** A description for display, e.g. `21.5 (2024-01-01T12:00:00.000Z)` */
+    toString() {
+        return `${this.value} (${this.time === null ? "now" : this.date.toISOString()})`;
     }
 
     /** Compare samples by time, where samples without a timestamp are the newest */
@@ -43,6 +54,12 @@ export class Sample {
         if (b.time === null) return -1;
         return a.time - b.time;
     }
+}
+
+/** Compare optional timestamps with a tolerance */
+function timesAreEqual(a, b, tolerance) {
+    if (a === null || b === null) return a === b;
+    return Math.abs(a - b) <= tolerance;
 }
 
 /**
@@ -92,14 +109,26 @@ export class SampleTree {
      *
      * Plain objects and `Map` become nodes with children, everything else is converted using `Value.from()`.
      * @param {*} object
-     * @param {import("./time.js").Timestamp|null} [time] The timestamp of all samples
+     * @param {import("./time.js").Timestamp|null} [time] The timestamp of all samples that don't have one
+     *   (including the samples of a `SampleTree` or `Sample`)
      */
     static from(object, time = null) {
-        if (object instanceof SampleTree) return object;
-        if (object instanceof Sample) return new SampleTree([object]);
+        if (object instanceof SampleTree) return time === null ? object : object.withTime(time);
+        if (object instanceof Sample) return new SampleTree([object]).withTime(time);
         if (!isMapLike(object)) return SampleTree.value(object, time);
         const entries = object instanceof Map ? object : Object.entries(object);
         return new SampleTree([], new Map(Array.from(entries, ([key, child]) => [key, SampleTree.from(child, time)])));
+    }
+
+    /**
+     * Create a copy of the tree, where all samples without a timestamp have the given timestamp.
+     * @param {import("./time.js").Timestamp|null} time
+     */
+    withTime(time) {
+        time = toSeconds(time);
+        if (time === null) return this;
+        const samples = this.samples.map((sample) => sample.time === null ? new Sample(sample.value, time) : sample);
+        return new SampleTree(samples, new Map(Array.from(this.children, ([name, child]) => [name, child.withTime(time)])));
     }
 
     /** Indicate that the tree contains no samples, including in child nodes */
@@ -115,6 +144,118 @@ export class SampleTree {
     /** The value of the newest sample at this node, or `null` */
     get newestValue() {
         return this.newestSample?.value ?? null;
+    }
+
+    /**
+     * The sample at this node that is valid at the current time, or `null`.
+     *
+     * This is the newest sample that is not in the future, or a sample without timestamp (which represents the current time).
+     * @returns {Sample|null}
+     */
+    get currentSample() {
+        const time = now();
+        let result = null;
+        for (const sample of this.samples) {
+            if (sample.time === null) return sample;
+            if (sample.time <= time) result = sample;
+        }
+        return result;
+    }
+
+    /** The value of `currentSample`, or `null` */
+    get currentValue() {
+        return this.currentSample?.value ?? null;
+    }
+
+    /** The number of nodes in the tree that contain samples (including this node) */
+    get numberOfNodesWithSamples() {
+        let count = this.samples.length > 0 ? 1 : 0;
+        for (const child of this.children.values()) count += child.numberOfNodesWithSamples;
+        return count;
+    }
+
+    /** The number of samples in the tree (including this node) */
+    get totalNumberOfSamples() {
+        let count = this.samples.length;
+        for (const child of this.children.values()) count += child.totalNumberOfSamples;
+        return count;
+    }
+
+    /**
+     * The tree combined into a single value: Nodes with samples are represented by their current value (see `currentValue`),
+     * and other nodes by a map of their children. This is the reverse of `SampleTree.from()`.
+     * @returns {Value}
+     */
+    get mergedValue() {
+        const value = this.currentValue;
+        if (value !== null) return value;
+        return Value.map(new Map(Array.from(this.children, ([name, child]) => [name, child.mergedValue])));
+    }
+
+    /**
+     * Convert the tree to nested JavaScript objects, using `mergedValue` and `Value.toJS()`.
+     * @returns {*}
+     */
+    toJS() {
+        return this.mergedValue.toJS();
+    }
+
+    /**
+     * Find the first node that has samples, or not exactly one child.
+     *
+     * Used to send only the relevant part of a tree, e.g. when parts were removed by subscription rules.
+     * @returns {{path: import("./path.js").Path, tree: SampleTree}} The path of the node relative to this node, and the node
+     */
+    containedTree() {
+        const path = [];
+        let tree = this;
+        while (tree.samples.length === 0 && tree.children.size === 1) {
+            const [[name, child]] = tree.children;
+            path.push(name);
+            tree = child;
+        }
+        return { path, tree };
+    }
+
+    /**
+     * Compare two trees, including the samples and children of all nodes.
+     * @param {SampleTree} other
+     * @param {Object} [options]
+     * @param {number} [options.timeTolerance] The maximum difference between the timestamps of samples, in seconds (default: 0)
+     */
+    equals(other, options) {
+        if (!(other instanceof SampleTree) || this.samples.length !== other.samples.length) return false;
+        if (!this.samples.every((sample, index) => sample.equals(other.samples[index], options))) return false;
+        if (this.children.size !== other.children.size) return false;
+        for (const [name, child] of this.children) {
+            const otherChild = other.children.get(name);
+            if (!otherChild || !child.equals(otherChild, options)) return false;
+        }
+        return true;
+    }
+
+    /** A multi-line description for display */
+    toString() {
+        return this.describe().join("\n");
+    }
+
+    /**
+     * Describe the tree as indented lines.
+     * @param {string} [indent]
+     * @returns {string[]}
+     */
+    describe(indent = "  ") {
+        const lines = [];
+        if (this.samples.length > 0) {
+            lines.push("samples:", ...this.samples.map((sample) => indent + sample));
+        }
+        if (this.children.size > 0) {
+            lines.push("children:");
+            for (const [name, child] of this.children) {
+                lines.push(`${indent}${name}:`, ...child.describe(indent).map((line) => indent + indent + line));
+            }
+        }
+        return lines;
     }
 
     /**

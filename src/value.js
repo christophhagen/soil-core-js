@@ -158,6 +158,46 @@ export class Value {
         return this.type === "integer" || this.type === "double" ? Number(this.content) : null;
     }
 
+    // Typed accessors, which provide the content if the value has the type, otherwise `null`
+
+    /** @returns {number|bigint|null} */
+    get integerValue() { return this.type === "integer" ? this.content : null; }
+
+    /** @returns {number|null} */
+    get doubleValue() { return this.type === "double" ? this.content : null; }
+
+    /** @returns {string|null} */
+    get stringValue() { return this.type === "string" ? this.content : null; }
+
+    /** @returns {Uint8Array|null} */
+    get dataValue() { return this.type === "data" ? this.content : null; }
+
+    /** @returns {string[]|null} */
+    get pathValue() { return this.type === "path" ? this.content : null; }
+
+    /** @returns {Value[]|null} */
+    get listValue() { return this.type === "list" ? this.content : null; }
+
+    /** @returns {Map<string, Value>|null} */
+    get mapValue() { return this.type === "map" ? this.content : null; }
+
+    /**
+     * The value of an integer as a boolean (`0` is `false`, all other integers are `true`), otherwise `null`
+     * @returns {boolean|null}
+     */
+    get booleanValue() {
+        return this.type === "integer" ? this.content != 0 : null;
+    }
+
+    /**
+     * The date represented by an integer or finite double (seconds since 1970), otherwise `null`
+     * @returns {Date|null}
+     */
+    get dateValue() {
+        const seconds = this.number;
+        return seconds !== null && Number.isFinite(seconds) ? new Date(seconds * 1000) : null;
+    }
+
     /** @param {Value} other */
     equals(other) {
         if (!(other instanceof Value) || this.type !== other.type) return false;
@@ -183,6 +223,7 @@ export class Value {
             case "path": return "/" + this.content.join("/");
             case "list": return this.content.join(", ");
             case "map": return Array.from(this.content, ([key, value]) => `${key} = ${value}`).join(", ");
+            case "double": return Object.is(this.content, -0) ? "-0" : String(this.content);
             default: return String(this.content);
         }
     }

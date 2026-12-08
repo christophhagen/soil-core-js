@@ -102,7 +102,13 @@ describe("JSON encoding", () => {
         // Negative counts and depths are zero, large numbers are clamped
         const message = encoding.decode('{"message": "read", "count": -2, "depth": -0, "id": -3}');
         assert.deepStrictEqual([message.count, message.depth, message.id], [0, 0, -3]);
-        assert.equal(encoding.decode('{"count": 1e30, "id": -99999999999999999999}').count, 2 ** 63);
+        assert.equal(encoding.decode('{"count": 1e30, "id": -9223372036854775808}').count, 2 ** 63);
+        // Single component paths
+        assert.deepStrictEqual(encoding.decode('{"path": "a"}').path, ["a"]);
+        assertValue(value('{"type": "list", "value": ["path", "a", "path", ["b", "c"]]}'), Value.list([Value.path(["a"]), Value.path(["b", "c"])]));
+        // Invalid UTF-8 within strings is replaced
+        const bytes = new Uint8Array([...new TextEncoder().encode('{"value": "a'), 0xff, ...new TextEncoder().encode('"}')]);
+        assertValue(encoding.decode(bytes).data.newestValue, Value.string("a\ufffd"));
         // Data fields are ignored in other messages
         assert.ok(encoding.decode('{"message": "read", "type": "integer", "time": 2}').data.isEmpty);
         assert.equal(encoding.decode('{"message": "read", "value": 1, "time": 2}').time, 2);
@@ -155,12 +161,48 @@ describe("JSON encoding", () => {
             '{"samples": [{"type": "string"}]}', '{"samples": [1]}', '{"path": [1]}', '{"path": null}', '{"value": ["integer"], "type": "list"}',
             '{"value": ["integer", 1]}', '{"value": 3.5, "type": "integer"}', '{"value": "1.5", "type": "double"}', '{"value": "%", "type": "data"}',
             '{"count": "1"}', '{"id": 1.5}', '{"time": 1e400}', '{"time": null}', '{"children": []}', '{"children": {"a": 1}}',
+            '{"end": -1e400}',
+            '{"value": "\\ud83d"}', '{"value": 1, "unknown": ["\\udc00"]}', '{"children": {"\\ud83d": {}}}', '{"value": "x\\\\\\ud83d"}',
+            '{"value": "A", "type": "data"}', '{"value": "AQ==AQ", "type": "data"}', '{"value": "A===", "type": "data"}', '{"value": "AQ.I", "type": "data"}',
+            '{"path": "a", "value": 1, "type": "string"}', '{"value": 1, "type": "path"}',
             `{"type": "list", "value": ${'["list",'.repeat(100_000)}[]${"]".repeat(100_000)}}`,
         ]) {
             assert.throws(() => encoding.decode(json), SoilEncodingError, json.slice(0, 100));
         }
-        // Invalid UTF-8
+        // Invalid UTF-8 outside of strings, and a byte order mark
         assert.throws(() => encoding.decode(new Uint8Array([0x7b, 0x7d, 0xff])), SoilEncodingError);
+        assert.throws(() => encoding.decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x7b, 0x7d])), SoilEncodingError);
+        // Surrogate pairs and escaped backslashes are valid
+        assertValue(value('{"value": "\\ud83d\\ude00 \\\\ud83d"}'), Value.string("😀 \\ud83d"));
+    });
+
+    test("Ids are clamped", () => {
+        assert.equal(encoding.decode('{"id": 1e30}').id, 2 ** 63);
+        assert.equal(encoding.decode('{"id": 9223372036854775808}').id, 2 ** 63);
+        assert.equal(encoding.decode('{"id": -99999999999999999999}').id, -(2 ** 63));
+        assert.equal(encoding.decode('{"id": 1e400}').id, 2 ** 63);
+        // The clamped id is encoded in the 64 bit range
+        assert.equal(encoding.encode(new Message({ id: 2 ** 63 })), '{"id":9223372036854775807}');
+    });
+
+    test("Variants of base64 are accepted", () => {
+        const bytes = (json) => Array.from(value(`{"type": "data", "value": ${json}}`).content);
+        for (const text of ['"AQI="', '"AQI"', '"A Q\\nI="', '"AQ\\r\\nI"']) {
+            assert.deepStrictEqual(bytes(text), [1, 2], text);
+        }
+        assert.deepStrictEqual(bytes('"-_8"'), [0xfb, 0xff]);
+        assert.deepStrictEqual(bytes('""'), []);
+    });
+
+    test("Map keys are sorted", () => {
+        const map = Value.map(new Map([["b", 1], ["😀", 2], ["\uffff", 3], ["a", 4]]));
+        const json = encoding.encode(new Message({ data: SampleTree.value(map) }));
+        assert.equal(json, '{"type":"map","value":["a","integer",4,"b","integer",1,"\uffff","integer",3,"😀","integer",2]}');
+    });
+
+    test("Data is only encoded in data messages", () => {
+        const message = new Message({ type: MessageType.request, path: ["a"], data: SampleTree.value(1) });
+        assert.equal(encoding.encode(message), '{"message":"read","path":["a"]}');
     });
 
     test("Invalid numbers in messages", () => {

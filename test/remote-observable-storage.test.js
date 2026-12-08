@@ -46,15 +46,16 @@ describe("Reading", () => {
         assert.deepStrictEqual({ ...request, data: null }, {
             type: MessageType.request, path: ["a"], time: 5, end: 10, count: 3, depth: 2, id: 1, data: null,
         });
-        const respond = (tree, path, id = 1) => connection.receive(Message.tree(tree, path, { id, count: 5 }));
+        const respond = (tree, path, id = 1) => connection.receive(Message.tree(tree, path, { id, count: 3 }));
         respond(SampleTree.value(2, 8), ["a", "c"]);
-        // Counted, but the data is dropped: not requested, too deep
+        // Ignored, and not counted: not requested, too deep, above the requested path
         respond(SampleTree.value(0, 8), ["x"]);
         respond(SampleTree.value(0, 8), ["a", "b", "c", "d"]);
+        respond(SampleTree.from({ a: { e: 3 } }, 9), []);
         // A different request
         respond(SampleTree.value(0, 8), ["a"], 9);
-        // Only the requested part of a tree above the requested path
-        respond(SampleTree.from({ a: { e: 3, b: { c: { d: 0 } } }, x: 0 }, 9), []);
+        // Too deep parts of a tree are dropped
+        respond(SampleTree.from({ e: 3, b: { c: { d: 0 } } }, 9), ["a"]);
         // Samples outside of the interval are dropped, and the oldest three are selected
         respond(new SampleTree([new Sample(1, 7), new Sample(0, 6), new Sample(0, 9), new Sample(0, 11), new Sample(0, 5)]), ["a"]);
         const tree = await result;
@@ -62,6 +63,25 @@ describe("Reading", () => {
         assert.equal(tree.node(["c"]).newestValue.content, 2);
         assert.equal(tree.node(["e"]).newestValue.content, 3);
         assert.deepStrictEqual(Array.from(tree.nodes(), ({ path }) => path.join("/")).sort(), ["", "c", "e"]);
+    });
+
+    test("Responses without count complete after the timeout", async () => {
+        const { connection, storage } = create({ requestTimeout: 0.05 });
+        let isComplete = false;
+        const result = storage.tree(["a"]).then((tree) => { isComplete = true; return tree; });
+        connection.receive(Message.tree(SampleTree.value(1, 1), ["a"], { id: 1 }));
+        connection.receive(Message.tree(SampleTree.value(2, 2), ["a"], { id: 1 }));
+        await settle();
+        assert.equal(isComplete, false);
+        assert.equal((await result).samples.length, 2);
+    });
+
+    test("Responses outside of the depth are not counted", async () => {
+        const { connection, storage } = create();
+        const result = storage.samples(["a"]);
+        connection.receive(Message.tree(SampleTree.value(1, 1), ["a", "b"], { id: 1, count: 1 }));
+        connection.receive(Message.tree(SampleTree.value(2, 2), ["a"], { id: 1, count: 1 }));
+        assert.deepStrictEqual((await result).map(({ time }) => time), [2]);
     });
 
     test("Missing values", async () => {
@@ -88,9 +108,8 @@ describe("Reading", () => {
         let updates = 0;
         storage.observe([], () => { updates += 1; });
         const result = storage.tree([]);
-        // A single message without count is a complete response
-        connection.receive(Message.tree(SampleTree.value(1, 1), ["a"], { id: 1 }));
-        connection.receive(Message.tree(SampleTree.value(1, 1), ["b"], { id: 1 }));
+        connection.receive(Message.tree(SampleTree.value(1, 1), ["a"], { id: 1, count: 1 }));
+        connection.receive(Message.tree(SampleTree.value(1, 1), ["b"], { id: 1, count: 1 }));
         assert.deepStrictEqual(Array.from((await result).nodes(), ({ path }) => path), [["a"]]);
         assert.equal(updates, 0);
     });

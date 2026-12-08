@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { formatPath, parsePath, Sample, SampleTree, Value } from "../src/index.js";
+import { commonPrefix, comparePaths, formatPath, Message, parsePath, removePrefix, Sample, SampleTree, Value } from "../src/index.js";
 
 describe("Value", () => {
 
@@ -64,7 +64,7 @@ describe("SampleTree", () => {
         assert.deepStrictEqual(Array.from(tree.nodes(["x"]), ({ path, samples }) => [path, samples[0].value.toJS(), samples[0].time]), [
             [["x", "a", "b"], 1, 7],
             [["x", "a", "c"], { d: 2 }, 7],
-            [["x", "e"], 5, null],
+            [["x", "e"], 5, 7], // Also set for samples of trees without a timestamp
         ]);
         assert.equal(tree.node(["a", "b"]).newestValue.content, 1);
         assert.equal(tree.node(["a", "x"]), null);
@@ -102,4 +102,73 @@ test("Equivalent names", () => {
     assert.equal(tree.children.size, 1);
     assert.ok(Value.path([composed]).equals(Value.path([decomposed])));
     assert.deepStrictEqual([...Value.map({ [composed]: 1, [decomposed]: 2 }).content], [[composed, Value.integer(2)]]);
+});
+
+test("Timestamps are set for samples without one", () => {
+    const tree = new SampleTree([new Sample(1, 5), new Sample(2)], { a: SampleTree.value(3) });
+    const result = SampleTree.from(tree, 7);
+    assert.deepStrictEqual(result.samples.map(({ time }) => time), [5, 7]);
+    assert.equal(result.node(["a"]).newestSample.time, 7);
+    assert.equal(tree.newestSample.time, null);
+    assert.equal(SampleTree.from(new Sample(1), new Date(8000)).newestSample.time, 8);
+});
+
+describe("Helpers", () => {
+
+    test("Typed accessors of values", () => {
+        assert.equal(Value.integer(2).integerValue, 2);
+        assert.equal(Value.integer(2).doubleValue, null);
+        assert.equal(Value.double(2).doubleValue, 2);
+        assert.equal(Value.string("x").stringValue, "x");
+        assert.deepStrictEqual(Value.path(["a"]).pathValue, ["a"]);
+        assert.equal(Value.list([1]).listValue.length, 1);
+        assert.equal(Value.map({ a: 1 }).mapValue.get("a").integerValue, 1);
+        assert.deepStrictEqual(Value.data(new Uint8Array([1])).dataValue, new Uint8Array([1]));
+        assert.equal(Value.integer(0).booleanValue, false);
+        assert.equal(Value.integer(2n ** 62n).booleanValue, true);
+        assert.equal(Value.double(1).booleanValue, null);
+        assert.equal(Value.integer(5).dateValue.getTime(), 5000);
+        assert.equal(Value.double(NaN).dateValue, null);
+    });
+
+    test("Current samples skip samples in the future", () => {
+        const now = Date.now() / 1000;
+        const tree = new SampleTree([new Sample(1, now - 10), new Sample(2, now - 5), new Sample(3, now + 100)]);
+        assert.equal(tree.currentValue.content, 2);
+        assert.equal(tree.newestValue.content, 3);
+        tree.merge(SampleTree.value(4));
+        assert.equal(tree.currentValue.content, 4);
+        assert.equal(new SampleTree().currentSample, null);
+    });
+
+    test("Statistics, comparison and conversion of trees", () => {
+        const tree = SampleTree.from({ a: 1, b: { c: 2, d: {} } }, 10);
+        tree.merge(new SampleTree([new Sample(3, 11)]), ["a"]);
+        assert.equal(tree.numberOfNodesWithSamples, 2);
+        assert.equal(tree.totalNumberOfSamples, 3);
+        assert.deepStrictEqual(tree.toJS(), { a: 3, b: { c: 2, d: {} } });
+        const shifted = SampleTree.from({ a: 1, b: { c: 2, d: {} } }, 10.0001);
+        shifted.merge(new SampleTree([new Sample(3, 11)]), ["a"]);
+        assert.ok(!tree.equals(shifted));
+        assert.ok(tree.equals(shifted, { timeTolerance: 0.001 }));
+        assert.deepStrictEqual(SampleTree.from({ a: { b: { c: 1, d: 2 } } }).containedTree().path, ["a", "b"]);
+        assert.ok(tree.toString().includes("children:"));
+    });
+
+    test("Message helpers", () => {
+        const message = Message.value(1, ["a"], { time: 5, id: 2, count: 3 });
+        assert.ok(message.equals(Message.tree(SampleTree.value(1, 5), ["a"], { id: 2, count: 3 })));
+        assert.ok(!message.equals(Message.value(1, ["a"], { time: 5.1, id: 2, count: 3 })));
+        assert.ok(message.equals(Message.value(1, ["a"], { time: 5.1, id: 2, count: 3 }), { timeTolerance: 0.2 }));
+        assert.equal(Message.samples([new Sample(1, 1), new Sample(2, 2)], ["a"]).data.samples.length, 2);
+        assert.ok(message.toString().includes("path: /a"));
+    });
+
+    test("Path helpers", () => {
+        assert.deepStrictEqual(removePrefix(["a", "b", "c"], ["a"]), ["b", "c"]);
+        assert.deepStrictEqual(removePrefix(["a", "b"], ["x"]), ["a", "b"]);
+        assert.deepStrictEqual(commonPrefix(["a", "b", "c"], ["a", "b", "d"]), ["a", "b"]);
+        const sorted = [["b"], ["a", "c"], ["a", "b", "c"], ["a", "b"], ["😀"], ["￿"]].sort(comparePaths);
+        assert.deepStrictEqual(sorted, [["a", "b"], ["a", "b", "c"], ["a", "c"], ["b"], ["￿"], ["😀"]]);
+    });
 });

@@ -1,7 +1,8 @@
 # SOIL for JavaScript
 
-A small client to read, write and observe the data of a [SOIL](https://github.com/DLR-RB/soil-core-swift) database from browsers and Node.js.
-It connects over websockets (`ws://` and `wss://`) using the SOIL JSON encoding, and is compatible with [soil-websocket-swift](https://github.com/christophhagen/soil-websocket-swift).
+A JavaScript implementation of [SOIL](https://github.com/DLR-RB/soil-core-swift) for browsers and Node.js:
+Read, write and observe the data of a SOIL database, store data locally, and host components for other clients.
+Clients connect over websockets (`ws://` and `wss://`), compatible with [soil-websocket-swift](https://github.com/christophhagen/soil-websocket-swift), or over any other connection.
 Connections can be authenticated with the handshake of [soil-security-swift](https://github.com/DLR-RB/soil-security-swift).
 
 The library consists of plain JavaScript modules, without dependencies or a build step.
@@ -35,9 +36,9 @@ Paths are arrays of strings. `from` is exclusive, `to` is inclusive.
 Results are always sorted with the oldest samples first.
 With `limit: 0`, the result contains the existing nodes (`tree.children`) without samples.
 
-The server may split its response into several messages.
-If not all of them arrive within the `requestTimeout`, then the data received so far is returned.
-Data that was not requested (other paths, or samples outside of the interval) is dropped.
+The server may split its response into several messages, and indicates their total number with the `count` of each message.
+If not all of them arrive within the `requestTimeout` (or if the messages contain no `count`), then the data received so far is returned.
+Messages at paths outside of the requested tree are ignored, and samples outside of the interval are dropped.
 
 ```js
 const now = Date.now() / 1000;
@@ -57,7 +58,7 @@ Timestamps are numbers in **seconds** since 1970 (not milliseconds, as used by `
 ```js
 await storage.write(["room", "light"], true);
 await storage.write(["room", "temperature"], 21.5, { time: new Date() });
-await storage.writeTree(["room"], { light: true, sensor: { temperature: 21.5 } });
+await storage.writeTree(["room"], { light: true, sensor: { temperature: 21.5 } }, { time: new Date() }); // `time` applies to samples without one
 await storage.writeSamples(["room", "temperature"], [new Sample(20, 1700000000), new Sample(21, 1700000060)]);
 await storage.delete(["room", "temperature"], { to: new Date(2020, 0) });
 await storage.delete(["room", "temperature"], { limit: 1 }); // The newest sample
@@ -90,6 +91,8 @@ Use `Value.path(["a", "b"])` to write a path.
 
 Received values provide their `type`, the `content`, and a conversion with `value.toJS()`.
 `value.number` is the number of integers and doubles, or `null` for other types.
+The typed accessors (`integerValue`, `doubleValue`, `stringValue`, `dataValue`, `pathValue`, `listValue`, `mapValue`) provide the content if the value has the type, otherwise `null`.
+`booleanValue` converts integers, and `dateValue` converts numbers (seconds since 1970).
 Integers that can't be represented exactly as a `number` are provided as `bigint`.
 This requires a JavaScript engine where `JSON.parse` provides the source text. Others round these integers.
 
@@ -115,6 +118,28 @@ Changes are also received for data written by the same client, if the server dis
 
 - The server doesn't notify about deletions.
 - `watchSamples` doesn't provide samples with timestamps in the future.
+
+### Subscription rules
+
+`observe()` manages the subscription for you. The rules can also be set directly, and all subscribed data is then passed to a receiver:
+
+```js
+storage.setReceiver({ accept: (tree, path) => { } });
+await storage.include(["room"]);             // The path and all paths below
+await storage.exclude(["room", "camera"], 0); // Only the path itself
+await storage.deleteRules(["room"]);         // The rules at the path and below
+storage.isSubscribed(["room", "light"]);
+```
+
+A rule with a `depth` applies to the path and up to `depth` levels below it (`null` for all).
+For a path, the deepest node with an applicable rule decides, and at a node, the rule with the smaller depth wins.
+The rules are tracked locally with `PathRules`, and restored after reconnecting.
+`observe()` includes the observed path, and deletes the rules at the path when the last observer is removed.
+
+### Trees
+
+`SampleTree` provides `newestSample`, `currentSample` (the newest sample that is not in the future), `node(path)`, `nodes()`,
+`numberOfNodesWithSamples`, `totalNumberOfSamples`, `equals(other, { timeTolerance })`, and conversion to objects with `toJS()` (the reverse of `SampleTree.from()`).
 
 ## Connection
 
@@ -206,7 +231,67 @@ Errors that cause the client to connect again are reported through `onStatus()` 
 Other methods can be provided as an object with an `async authenticate(handshake)` function.
 It exchanges messages with `await handshake.send({ type: "...", ... })` and `await handshake.receive("expectedType")`, and the connection then waits for `type = "accepted"` from the server.
 
-## Server
+## Components
+
+The library contains the components of soil-core-swift, which implement the interfaces `Receiver` (`accept(tree, path)`),
+`Provider` (`tree(path, options)`), `Storage` (both, and `delete(path, options)`), and `Observable` (`setReceiver()`, `include()`, `exclude()`, `deleteRules()`, `isSubscribed()`, `reduce()`).
+Operations return promises, which correspond to the requests of the Swift implementation.
+
+| Component | Description |
+| --- | --- |
+| `RemoteObservableStorage` | Access a remote observable storage (`connect()` creates one for a websocket) |
+| `RemoteStorage`, `RemoteObservable` | Access a remote storage, or a remote observable |
+| `RemoteTransmitter`, `RemoteConnection` | Receive data that a remote sends without being asked, and send data to it |
+| `InMemoryStorage` | Keep data in memory. Changes are applied immediately, and `treeSync()`, `samplesSync()` etc. provide synchronous access |
+| `ObservingStorage` | Make a storage observable |
+| `SharedObservingStorage` | Share a storage between observers with their own subscriptions (`makeClient()`) |
+| `HostedStorage`, `HostedObservable`, `HostedObservableStorage` | Make a component accessible over a connection |
+| `DataMessageSplitter` | Send responses as messages with single values |
+
+The remote components work with any connection implementing `send(message)`, `setReceiver(receiver)` and `close()`, see `WebSocketConnection`.
+`LocalConnection.pair()` connects two components in the same process, e.g. for testing:
+
+```js
+const [client, server] = LocalConnection.pair({ encoding: new BinaryEncoding() }); // The encoding is optional
+const shared = new SharedObservingStorage(new InMemoryStorage());
+new HostedObservableStorage(shared.makeClient(), server);
+const storage = new RemoteObservableStorage(client);
+client.open();
+```
+
+To host components for remote clients in Node.js, create a `HostedObservableStorage` for each connection of a websocket server (not part of this library),
+with an adapter that implements the connection interface. Call `close()` on the client of a `SharedObservingStorage` when the connection is closed.
+
+## Encodings
+
+| Messages | Values | Format |
+| --- | --- | --- |
+| `JsonEncoding` | `JsonValueEncoding` | JSON with descriptive keys (default for websockets) |
+| `CompactJsonEncoding` | `CompactJsonValueEncoding` | JSON with single-letter keys and type codes |
+| `BinaryEncoding` | `BinaryValueEncoding` | Compact binary format |
+
+Value encodings provide `encode(value)` and `decode(data)` for values with their type, and `encodeContent(value)` and `decodeContent(data, type)` for the content alone (e.g. when the type is stored in a separate database column).
+
+The JSON encodings accept a few variants of received messages, which other implementations may produce:
+`count`, `depth` and `id` are clamped to the range of 64 bit integers, and base64 data may contain whitespace, omit the padding, or use the URL-safe alphabet.
+
+## Streams
+
+Byte streams (TCP sockets, serial ports with the Web Serial API) need framing to separate the messages.
+`StreamConnection` combines a `SyncByteLengthFraming` (sync bytes and a 2-byte length) and an encoding (default: `BinaryEncoding`):
+
+```js
+import net from "node:net";
+
+const socket = net.connect(4000, "localhost");
+const connection = new StreamConnection({ write: (bytes) => socket.write(bytes), close: () => socket.end() });
+socket.on("connect", () => connection.didOpen());
+socket.on("data", (bytes) => connection.receive(bytes));
+socket.on("close", () => connection.didClose());
+const storage = new RemoteObservableStorage(connection);
+```
+
+## Swift server
 
 Host an observable storage for each connection, using `JsonMessageEncoding` (binary and text messages both work):
 
@@ -248,14 +333,20 @@ npm run example        # Open http://localhost:8000
 
 ## Differences to the Swift implementation
 
-The message types, the JSON format and the behavior of requests match soil-core-swift. The library doesn't include:
+The message types, the encodings and the behavior of the components match soil-core-swift, with these differences:
 
-- Hosting of components and local storage
-- Exclusions from subscriptions
-- Other encodings (compact JSON), framing and transports
+- Trees hold one sample per timestamp, and the samples of results are always sorted with the oldest sample first
+  (the selection with a `limit` follows the Swift implementation). Results of remote requests are limited to the requested number of samples per node.
+- Names are normalized (NFC), since JavaScript compares strings by their code units.
+- Received timestamps are not rounded to microseconds, and the nesting depth of JSON messages is not limited (binary messages are limited to 512 levels).
+- Received `id`s that don't fit into 64 bits are clamped (as required by the specification), and received base64 data is accepted in more variants.
+- Large counts, depths and ids lose precision, since they are converted to numbers.
+- `PathRules` are mutable objects (use `copy()`), and `isSubscribed()` and `reduce()` are synchronous.
+- Clients of a `SharedObservingStorage` can be closed explicitly, in addition to being removed when they are garbage collected.
+- The remote components reconnect automatically, and restore their subscriptions.
 
+The library doesn't include a websocket server, logging, or file storage.
 Encodings can be provided as an object with `encode(message)` and `decode(data)`.
-`RemoteObservableStorage` works with any connection implementing `send(message)`, `setReceiver(receiver)` and `close()`.
 
 ## Testing
 
