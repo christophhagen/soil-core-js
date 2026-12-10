@@ -7,6 +7,13 @@ export { formatPath, parsePath, hasPrefix, removePrefix, commonPrefix, comparePa
 export { PathRules } from "./path-rules.js";
 export { withStorageFunctions } from "./components.js";
 
+// Logging and debugging
+export {
+    LogLevel, DEFAULT_LOG_LEVEL, isLogLevel, compareLogLevels, formatLogMessage,
+    Logger, NoLogger, ConsoleLogger, SimpleLogger, HierarchicalLogger, getDefaultLogger, setDefaultLogger,
+} from "./log.js";
+export { separatedPathFormatter, shortDateFormatter, PrintReceiver, PrintingMessageConnection } from "./debug.js";
+
 // Encodings
 export { JsonEncoding, CompactJsonEncoding, JsonValueEncoding, CompactJsonValueEncoding } from "./json-encoding.js";
 export { BinaryEncoding, BinaryValueEncoding } from "./binary-encoding.js";

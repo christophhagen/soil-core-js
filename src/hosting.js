@@ -1,5 +1,6 @@
 import { Message, MessageType } from "./message.js";
 import { SoilConnectionError } from "./errors.js";
+import { getDefaultLogger } from "./log.js";
 
 /**
  * Make a storage accessible over a connection, e.g. for a client using `RemoteStorage`.
@@ -15,13 +16,18 @@ export class HostedStorage {
     /** The connection to the client */
     connection;
 
+    #logger;
+
     /**
      * @param {import("./components.js").Storage} storage
      * @param {import("./remote.js").MessageConnection} connection
+     * @param {Object} [options]
+     * @param {import("./log.js").Logger} [options.logger] The logger for failed operations (default: the default logger)
      */
-    constructor(storage, connection) {
+    constructor(storage, connection, { logger = null } = {}) {
         this.storage = storage;
         this.connection = connection;
+        this.#logger = logger;
         connection.setReceiver({ didReceive: (message) => this.acceptMessage(message) });
     }
 
@@ -45,7 +51,7 @@ export class HostedStorage {
                     break;
             }
         } catch (error) {
-            console.error("SOIL: Failed to process a message", error);
+            (this.#logger ?? getDefaultLogger()).error("Failed to process a message", error);
         }
     }
 
@@ -125,13 +131,18 @@ export class HostedObservable {
     /** The connection to the client */
     connection;
 
+    #logger;
+
     /**
      * @param {import("./components.js").Observable} observable
      * @param {import("./remote.js").MessageConnection} connection
+     * @param {Object} [options]
+     * @param {import("./log.js").Logger} [options.logger] The logger for failed operations (default: the default logger)
      */
-    constructor(observable, connection) {
+    constructor(observable, connection, { logger = null } = {}) {
         this.observable = observable;
         this.connection = connection;
+        this.#logger = logger;
         connection.setReceiver({
             didReceive: (message) => this.acceptMessage(message),
             didClose: (willReconnect) => { if (!willReconnect) this.#stop(); },
@@ -164,7 +175,7 @@ export class HostedObservable {
                     break;
             }
         } catch (error) {
-            console.error("SOIL: Failed to process a message", error);
+            (this.#logger ?? getDefaultLogger()).error("Failed to process a message", error);
         }
     }
 
@@ -203,12 +214,14 @@ export class HostedObservableStorage {
     /**
      * @param {import("./components.js").ObservableStorage} storage
      * @param {import("./remote.js").MessageConnection} connection
+     * @param {Object} [options]
+     * @param {import("./log.js").Logger} [options.logger] The logger for failed operations (default: the default logger)
      */
-    constructor(storage, connection) {
+    constructor(storage, connection, options = {}) {
         this.storage = storage;
         this.connection = connection;
-        this.#observable = new HostedObservable(storage, connection);
-        this.#storage = new HostedStorage(storage, connection);
+        this.#observable = new HostedObservable(storage, connection, options);
+        this.#storage = new HostedStorage(storage, connection, options);
         connection.setReceiver({
             didReceive: (message) => this.acceptMessage(message),
             didClose: (willReconnect) => {

@@ -1,3 +1,4 @@
+import { getDefaultLogger } from "./log.js";
 import { BinaryEncoding } from "./binary-encoding.js";
 import { SoilConnectionError, SoilEncodingError } from "./errors.js";
 
@@ -251,6 +252,8 @@ const UTF8 = new TextEncoder();
  */
 export class StreamConnection {
 
+    #logger;
+
     #write;
     #close;
     #framing;
@@ -266,13 +269,15 @@ export class StreamConnection {
      * @param {Object} [options]
      * @param {SyncByteLengthFraming} [options.framing] The framing (default: `SyncByteLengthFraming` with the default options)
      * @param {{encode: Function, decode: Function}} [options.encoding] The message encoding (default: `BinaryEncoding`)
+     * @param {import("./log.js").Logger} [options.logger] The logger for invalid messages (default: the default logger)
      */
-    constructor({ write, close }, { framing = new SyncByteLengthFraming(), encoding = new BinaryEncoding() } = {}) {
+    constructor({ write, close }, { framing = new SyncByteLengthFraming(), encoding = new BinaryEncoding(), logger = null } = {}) {
         if (typeof write !== "function") throw new TypeError("The stream must provide a `write(bytes)` function");
         this.#write = write;
         this.#close = close;
         this.#framing = framing;
         this.#encoding = encoding;
+        this.#logger = logger;
     }
 
     /** Indicate that messages can be sent */
@@ -314,7 +319,7 @@ export class StreamConnection {
             try {
                 message = this.#encoding.decode(frame);
             } catch (error) {
-                console.error("SOIL: Ignored invalid message", error);
+                (this.#logger ?? getDefaultLogger()).error("Ignored invalid message", error);
                 continue;
             }
             this.#receiver.didReceive?.(message);

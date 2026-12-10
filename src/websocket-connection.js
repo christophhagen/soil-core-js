@@ -1,4 +1,5 @@
 import { AuthenticationHandshake } from "./authentication.js";
+import { getDefaultLogger } from "./log.js";
 import { SoilAuthenticationError, SoilConnectionError } from "./errors.js";
 import { JsonEncoding } from "./json-encoding.js";
 
@@ -49,6 +50,7 @@ export class WebSocketConnection {
      * @param {boolean} [options.reconnect] Reconnect automatically (default: `true`)
      * @param {number} [options.minReconnectDelay] The delay before the first reconnection attempt, in seconds (default: 0.5)
      * @param {number} [options.maxReconnectDelay] The longest delay between attempts, in seconds (default: 10)
+     * @param {import("./log.js").Logger} [options.logger] The logger for invalid messages (default: the default logger)
      * @param {typeof WebSocket} [options.WebSocket] The websocket implementation (default: the global `WebSocket`)
      */
     constructor(url, options = {}) {
@@ -61,6 +63,7 @@ export class WebSocketConnection {
             minReconnectDelay: 0.5,
             maxReconnectDelay: 10,
             WebSocket: globalThis.WebSocket,
+            logger: null,
             ...options,
         };
         if (!this.#options.WebSocket) {
@@ -212,7 +215,7 @@ export class WebSocketConnection {
         try {
             message = this.#options.encoding.decode(data);
         } catch (error) {
-            console.error("SOIL: Ignored invalid message", error);
+            (this.#options.logger ?? getDefaultLogger()).error("Ignored invalid message", error);
             return;
         }
         if (this.#handshake) {

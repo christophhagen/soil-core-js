@@ -291,6 +291,50 @@ socket.on("close", () => connection.didClose());
 const storage = new RemoteObservableStorage(connection);
 ```
 
+## Logging
+
+Components of the library report problems (e.g. invalid messages, errors in callbacks) to a logger,
+which is the `ConsoleLogger` by default. Pass a `logger` option to a component, or replace the default logger:
+
+```js
+setDefaultLogger(new ConsoleLogger({ level: LogLevel.info }));
+const storage = new RemoteObservableStorage(connection, { logger: new NoLogger() });
+```
+
+The levels are `trace`, `debug`, `info`, `warning` (the default) and `error`.
+Messages consist of parts joined with spaces, and parts that are functions are only evaluated if the message passes the level:
+
+```js
+const log = logger.child("sensor");      // Writes below the path of the parent
+log.debug("Received", () => tree.describe());
+log.error("Failed to read", error);
+```
+
+Loggers can also write the messages into SOIL, as string values at the path of the logger and the level (e.g. `["app", "sensor", "error"]`):
+
+| Logger | Description |
+|---|---|
+| `ConsoleLogger` | Writes to the console, children use the level of their parent unless set |
+| `SimpleLogger(path, receiver, { level })` | Sends messages to a receiver, children start with the level of the parent |
+| `HierarchicalLogger(storage, path)` | Writes to a storage, and also stores the level at `path + ["level"]`, so it can be changed remotely. Loggers without a stored level use the level of their parent |
+| `NoLogger` | Ignores all messages |
+
+Custom loggers extend `Logger`, and implement `logLevel()`, `setLevel(level)`, `write(level, parts)` and `makeChild(component)`.
+
+## Debugging
+
+`PrintReceiver` prints each received sample as `path: value (time)`, e.g. to watch an observable,
+and `PrintingMessageConnection` wraps a connection to print all sent and received messages:
+
+```js
+const connection = new PrintingMessageConnection(new WebSocketConnection(url));
+const storage = new RemoteObservableStorage(connection);
+storage.setReceiver(new PrintReceiver({ prefix: "[update] " }));
+```
+
+Both accept a `print` function to replace `console.log`. `PrintReceiver` also accepts a `pathFormatter` (default: `separatedPathFormatter(".")`) and a `dateFormatter`.
+Trees, messages and rules provide `toString()` and `describe()` for display.
+
 ## Swift server
 
 Host an observable storage for each connection, using `JsonMessageEncoding` (binary and text messages both work):
@@ -344,8 +388,11 @@ The message types, the encodings and the behavior of the components match soil-c
 - `PathRules` are mutable objects (use `copy()`), and `isSubscribed()` and `reduce()` are synchronous.
 - Clients of a `SharedObservingStorage` can be closed explicitly, in addition to being removed when they are garbage collected.
 - The remote components reconnect automatically, and restore their subscriptions.
+- Log messages consist of parts (functions are evaluated lazily) instead of format strings, and receive increasing timestamps so that messages of the same millisecond are kept.
+  Components report problems to the `ConsoleLogger` unless a logger is set.
+- `PrintingMessageConnection` prints received messages as `In:` (Swift prints `Out:` for both directions), and also prints when the connection opens and closes.
 
-The library doesn't include a websocket server, logging, or file storage.
+The library doesn't include a websocket server or file storage.
 Encodings can be provided as an object with `encode(message)` and `decode(data)`.
 
 ## Testing

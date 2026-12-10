@@ -1,4 +1,5 @@
 import { SoilConnectionError } from "./errors.js";
+import { getDefaultLogger } from "./log.js";
 
 /**
  * One end of a connection between two components in the same process, e.g. to host a storage locally, or for testing.
@@ -18,25 +19,28 @@ export class LocalConnection {
     /** @type {LocalConnection|null} */
     #other = null;
     #encoding;
+    #logger;
     /** @type {import("./websocket-connection.js").ConnectionReceiver} */
     #receiver = {};
     #isOpen = false;
     #isClosed = false;
 
     /** @private Use `LocalConnection.pair()` */
-    constructor(encoding) {
+    constructor(encoding, logger) {
         this.#encoding = encoding;
+        this.#logger = logger;
     }
 
     /**
      * Create the two ends of a connection, which are not opened yet.
      * @param {Object} [options]
      * @param {{encode: Function, decode: Function}|null} [options.encoding] Encode and decode all messages (default: messages are passed as they are)
+     * @param {import("./log.js").Logger} [options.logger] The logger for messages that can't be decoded (default: the default logger)
      * @returns {[LocalConnection, LocalConnection]}
      */
-    static pair({ encoding = null } = {}) {
-        const first = new LocalConnection(encoding);
-        const second = new LocalConnection(encoding);
+    static pair({ encoding = null, logger = null } = {}) {
+        const first = new LocalConnection(encoding, logger);
+        const second = new LocalConnection(encoding, logger);
         first.#other = second;
         second.#other = first;
         return [first, second];
@@ -97,7 +101,7 @@ export class LocalConnection {
             try {
                 received = this.#encoding ? this.#encoding.decode(transferred) : transferred;
             } catch (error) {
-                console.error("SOIL: Ignored invalid message", error);
+                (other.#logger ?? getDefaultLogger()).error("Ignored invalid message", error);
                 return;
             }
             other.#receiver.didReceive?.(received);

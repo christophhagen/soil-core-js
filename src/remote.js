@@ -1,5 +1,6 @@
 import { checkReceiver, checkRequest, checkRule, withStorageFunctions } from "./components.js";
 import { SoilConnectionError, SoilError, SoilTimeoutError } from "./errors.js";
+import { getDefaultLogger } from "./log.js";
 import { Message, MessageType } from "./message.js";
 import { checkDepth, checkPath, formatPath, hasPrefix } from "./path.js";
 import { PathRules } from "./path-rules.js";
@@ -61,6 +62,8 @@ export class RemoteComponent {
     connection;
 
     #requestTimeout;
+    /** @type {import("./log.js").Logger|null} */
+    #logger;
 
     /** @type {ConnectionStatus} */
     #status = "connecting";
@@ -85,10 +88,12 @@ export class RemoteComponent {
      * @param {Object} [options]
      * @param {number} [options.requestTimeout] The number of seconds to wait for each operation, including the time to connect (default: 30).
      *   Requests deliver the data received so far once the time is up, other operations fail if they could not be sent.
+     * @param {import("./log.js").Logger} [options.logger] The logger for errors in callbacks and receivers (default: the default logger)
      */
-    constructor(connection, { requestTimeout = 30 } = {}) {
+    constructor(connection, { requestTimeout = 30, logger = null } = {}) {
         this.connection = connection;
         this.#requestTimeout = requestTimeout;
+        this.#logger = logger;
         connection.setReceiver({
             didOpen: () => this.#didOpen(),
             didClose: (willReconnect, error) => this.#didClose(willReconnect, error),
@@ -102,6 +107,11 @@ export class RemoteComponent {
     }
 
     // MARK: Connection
+
+    /** The logger for errors in callbacks and receivers */
+    get logger() {
+        return this.#logger ?? getDefaultLogger();
+    }
 
     /** @returns {ConnectionStatus} */
     get status() {
@@ -126,7 +136,7 @@ export class RemoteComponent {
     onStatus(callback) {
         const entry = { callback };
         this.#statusCallbacks.add(entry);
-        notify(callback, this.#status, this.#error);
+        notify(this.logger, callback, this.#status, this.#error);
         return () => { this.#statusCallbacks.delete(entry); };
     }
 
@@ -144,7 +154,7 @@ export class RemoteComponent {
         this.#status = status;
         this.#error = error;
         for (const { callback } of [...this.#statusCallbacks]) {
-            notify(callback, status, error);
+            notify(this.logger, callback, status, error);
         }
     }
 
@@ -485,7 +495,7 @@ function withRemoteObservable(Base) {
             if (this.#receiver) {
                 Promise.resolve()
                     .then(() => this.#receiver?.accept(tree, message.path))
-                    .catch((error) => console.error("SOIL: Error in receiver", error));
+                    .catch((error) => this.logger.error("Error in receiver", error));
             }
             this.#distribute(tree, message.path);
         }
@@ -545,7 +555,7 @@ function withRemoteObservable(Base) {
                 for (const observer of [...subscription.observers]) {
                     const match = select(tree, path, subscription.path, observer.depth);
                     // Check if the observer was removed by another callback
-                    if (match && subscription.observers.has(observer)) notify(observer.callback, match.tree, match.path);
+                    if (match && subscription.observers.has(observer)) notify(this.logger, observer.callback, match.tree, match.path);
                 }
             }
         }
@@ -675,7 +685,7 @@ function withWatching(Base) {
         /**
          * Observe a single path, and load the existing data initially, and each time the connection is established.
          */
-        #load(path, { willLoad, load, didLoad, didFail, didReceive, onError = logError }) {
+        #load(path, { willLoad, load, didLoad, didFail, didReceive, onError = (error) => logError(this.logger, error) }) {
             path = checkPath(path);
             let isActive = true;
             let attempt = 0;
@@ -691,12 +701,12 @@ function withWatching(Base) {
                     result = await load();
                 } catch (error) {
                     if (isActive && current === attempt && this.status !== "closed") {
-                        if (didFail) notify(didFail);
-                        notify(onError, error);
+                        if (didFail) notify(this.logger, didFail);
+                        notify(this.logger, onError, error);
                     }
                     return;
                 }
-                if (isActive && current === attempt) notify(didLoad, result);
+                if (isActive && current === attempt) notify(this.logger, didLoad, result);
             };
             const stopStatus = this.onStatus((status) => {
                 // A previous load may still be pending, but it ends at the time when it was started
@@ -770,7 +780,7 @@ export class RemoteTransmitter extends RemoteComponent {
         if (!this.#receiver) return;
         Promise.resolve()
             .then(() => this.#receiver?.accept(message.data, message.path))
-            .catch((error) => console.error("SOIL: Error in receiver", error));
+            .catch((error) => this.logger.error("Error in receiver", error));
     }
 }
 
@@ -917,15 +927,24 @@ function limitSamples(tree, limit, descending) {
     return result;
 }
 
-/** Call a function provided by the user, without interrupting the library on errors */
-function notify(callback, ...args) {
+/**
+ * Call a function provided by the user, without interrupting the library on errors.
+ * @param {import("./log.js").Logger} logger
+ * @param {Function} callback
+ */
+function notify(logger, callback, ...args) {
     try {
         callback(...args);
     } catch (error) {
-        console.error("SOIL: Error in callback", error);
+        logger.error("Error in callback", error);
     }
 }
 
-function logError(error) {
-    console.error(error instanceof SoilError ? `SOIL: ${error.message}` : error);
+/**
+ * Log an error, with only the message of SOIL errors.
+ * @param {import("./log.js").Logger} logger
+ * @param {Error} error
+ */
+function logError(logger, error) {
+    logger.error(error instanceof SoilError ? error.message : error);
 }

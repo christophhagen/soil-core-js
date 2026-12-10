@@ -1,4 +1,5 @@
 import { checkReceiver, checkRequest, checkRule, distribute, withStorageFunctions } from "./components.js";
+import { getDefaultLogger } from "./log.js";
 import { checkPath } from "./path.js";
 import { PathRules } from "./path-rules.js";
 import { SampleTree } from "./sample-tree.js";
@@ -397,10 +398,21 @@ export class SharedObservingStorage {
     /** @type {Map<number, WeakRef<SharedObservingStorageClient>>} */
     #clients = new Map();
     #nextId = 0;
+    #logger;
 
-    /** @param {import("./components.js").Storage} storage */
-    constructor(storage) {
+    /**
+     * @param {import("./components.js").Storage} storage
+     * @param {Object} [options]
+     * @param {import("./log.js").Logger} [options.logger] The logger for errors of receivers (default: the default logger)
+     */
+    constructor(storage, { logger = null } = {}) {
         this.storage = storage;
+        this.#logger = logger;
+    }
+
+    /** The logger for errors of receivers */
+    get logger() {
+        return this.#logger ?? getDefaultLogger();
     }
 
     /**
@@ -470,7 +482,7 @@ export class SharedObservingStorageClient extends withStorageFunctions(Object) {
     enqueue(tree, path) {
         this.#queue = this.#queue
             .then(() => this.#subscriptions.distribute(tree, path))
-            .catch((error) => console.error("SOIL: Failed to deliver data", error));
+            .catch((error) => this.#shared.logger.error("Failed to deliver data", error));
     }
 
     /**
