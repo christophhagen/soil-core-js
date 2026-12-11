@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { commonPrefix, comparePaths, formatPath, Message, parsePath, removePrefix, Sample, SampleTree, Value } from "../src/index.js";
+import {
+    commonPrefix, comparePaths, formatEscapedPath, formatPath, Message, parseEscapedPath, parsePath, removePrefix, Sample, SampleTree, Value,
+} from "../src/index.js";
 
 describe("Value", () => {
 
@@ -83,6 +85,20 @@ test("Path conversion", () => {
     assert.deepStrictEqual(parsePath("/a//b/"), ["a", "b"]);
     assert.deepStrictEqual(parsePath("/"), []);
     assert.equal(formatPath(["a", "b"]), "/a/b");
+});
+
+test("Escaped path conversion", () => {
+    for (const path of [[], ["a", "b"], ["a/b", "c\\d"], [""], ["", "a", ""], ["e"], ["\\e"], ["a b", "é"]]) {
+        assert.deepStrictEqual(parseEscapedPath(formatEscapedPath(path)), path, formatEscapedPath(path));
+    }
+    assert.equal(formatEscapedPath(["a", "b"]), formatPath(["a", "b"]));
+    assert.equal(formatEscapedPath(["a/b", ""]), "/a\\/b/\\e");
+    assert.deepStrictEqual(parseEscapedPath(" /a//b/ "), ["a", "b"]);
+});
+
+test("Samples without timestamp are sorted last", () => {
+    const tree = new SampleTree([new Sample(1), new Sample(2, 5)]);
+    assert.deepStrictEqual(tree.samples.map(({ value }) => value.content), [2, 1]);
 });
 
 test("Unique timestamps", () => {

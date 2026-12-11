@@ -375,4 +375,32 @@ describe("Handshake", () => {
         assert.equal(storage.status, "closed");
         assert.equal(storage.error, null);
     });
+
+    test("Servers that require authentication reject clients without it", async () => {
+        const storage = create("ws://localhost/soil", null);
+        const read = storage.currentValue(["a"]);
+        const socket = await FakeSocket.nextSocket();
+        await socket.next();
+        socket.reply({ type: "rejected" });
+        socket.drop();
+        await assert.rejects(read, { name: "SoilAuthenticationError", reason: "authenticationRequired" });
+        assert.equal(storage.status, "closed");
+        // Without reconnecting
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        assert.equal(FakeSocket.sockets.length, 0);
+    });
+
+    test("Only the first message can be a rejection", async () => {
+        const storage = create("ws://localhost/soil", null);
+        const received = [];
+        storage.observe([], (tree) => received.push(tree));
+        const socket = await FakeSocket.nextSocket();
+        await socket.next();
+        socket.receive(Message.tree(SampleTree.from({ other: 1 }), []));
+        socket.reply({ type: "rejected" });
+        await settle();
+        assert.equal(storage.status, "connected");
+        assert.equal(received.length, 2);
+        storage.close();
+    });
 });

@@ -49,11 +49,31 @@ import { toSeconds } from "./time.js";
  */
 
 /**
+ * The functions added by `withStorageFunctions()`.
+ * @typedef {Object} StorageFunctions
+ * @property {(path: import("./path.js").Path, options?: {depth?: number|null, [option: string]: any}) => Promise<SampleTree>} currentTree
+ *   Read the current (newest) values at a path and below
+ * @property {(path: import("./path.js").Path, options?: RequestOptions & {[option: string]: any}) => Promise<import("./sample-tree.js").Sample[]>} samples
+ *   Read the samples of a single path, oldest first
+ * @property {(path: import("./path.js").Path, options?: {before?: import("./time.js").Timestamp, [option: string]: any}) => Promise<import("./sample-tree.js").Sample|null>} currentSample
+ *   Read the newest sample of a single path
+ * @property {(path: import("./path.js").Path, options?: {before?: import("./time.js").Timestamp, [option: string]: any}) => Promise<import("./value.js").Value|null>} currentValue
+ *   Read the newest value of a single path
+ * @property {(path: import("./path.js").Path, value: any, options?: {time?: import("./time.js").Timestamp, [option: string]: any}) => Promise<void>} write
+ *   Write a value, converted using `Value.from()`
+ * @property {(path: import("./path.js").Path, samples: Iterable<import("./sample-tree.js").Sample>, options?: Object) => Promise<void>} writeSamples
+ *   Write multiple samples to a single path
+ * @property {(path: import("./path.js").Path, tree: SampleTree|Object, options?: {time?: import("./time.js").Timestamp, [option: string]: any}) => Promise<void>} writeTree
+ *   Write data to a path and below, converted using `SampleTree.from()`
+ */
+
+/**
  * Add the convenience functions for reading and writing to a class with `tree(path, options)` and `accept(tree, path, options)`.
  *
  * Additional options (e.g. a `timeout`) are passed on to `tree()` and `accept()`.
  * @template {new (...args: any[]) => any} T
  * @param {T} Base
+ * @returns {T & (new (...args: any[]) => StorageFunctions)}
  */
 export function withStorageFunctions(Base) {
     return class extends Base {

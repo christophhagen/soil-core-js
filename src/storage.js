@@ -1,6 +1,6 @@
 import { checkReceiver, checkRequest, checkRule, distribute, withStorageFunctions } from "./components.js";
 import { getDefaultLogger } from "./log.js";
-import { checkPath } from "./path.js";
+import { checkLimit, checkPath } from "./path.js";
 import { PathRules } from "./path-rules.js";
 import { SampleTree } from "./sample-tree.js";
 import { now, toSeconds } from "./time.js";
@@ -110,6 +110,12 @@ function childNode(node, name) {
     return child;
 }
 
+/** Remove the oldest samples of the nodes that received data, if they exceed the limit */
+function trimHistory(node, tree, limit) {
+    if (node.samples.length > limit) node.samples.splice(0, node.samples.length - limit);
+    for (const [name, child] of tree.children) trimHistory(node.children.get(name), child, limit);
+}
+
 /**
  * Select the data of a node and below.
  * @param {SampleTree} node
@@ -153,6 +159,19 @@ export class InMemoryStorage extends withStorageFunctions(Object) {
 
     /** The root node of the data */
     #root = new SampleTree();
+    /** The maximum number of samples per node, or `null` */
+    #historyLimit;
+
+    /**
+     * @param {Object} [options]
+     * @param {number|null} [options.historyLimit] The maximum number of samples to keep for each path (default: all).
+     *   When a node has more samples, the oldest ones are removed.
+     */
+    constructor({ historyLimit = null } = {}) {
+        super();
+        this.#historyLimit = checkLimit(historyLimit);
+        if (this.#historyLimit === 0) throw new RangeError("The history limit must be at least 1");
+    }
 
     /**
      * Store data.
@@ -194,6 +213,7 @@ export class InMemoryStorage extends withStorageFunctions(Object) {
         let node = this.#root;
         for (const name of checkPath(path)) node = childNode(node, name);
         saveTree(node, tree);
+        if (this.#historyLimit !== null) trimHistory(node, tree, this.#historyLimit);
     }
 
     /** Read data, see `tree()` */

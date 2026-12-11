@@ -237,6 +237,23 @@ test("Connection to an unavailable server", async () => {
     assert.throws(() => connect("not a url"), { name: "SyntaxError" });
 
     const once = connect("ws://127.0.0.1:1/soil", { reconnect: false });
-    await assert.rejects(once.currentValue(["a"]), /closed/);
+    await assert.rejects(once.currentValue(["a"]), { name: "SoilConnectionError", message: /Unable to connect/, wasOpen: false });
     assert.equal(once.status, "closed");
+    assert.equal(once.error.code, 1006);
+});
+
+test("Failed connection attempts are reported, and can be retried immediately", async () => {
+    // A long delay, so that only `retry()` connects again in time
+    const storage = connect("ws://127.0.0.1:1/soil", { minReconnectDelay: 60 });
+    const errors = [];
+    storage.onStatus((status, error) => { if (error) errors.push([status, error]); });
+    while (errors.length < 1) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(errors[0][0], "connecting");
+    assert.equal(errors[0][1].name, "SoilConnectionError");
+    assert.equal(errors[0][1].attempts, 1);
+    assert.equal(storage.connection.failedAttempts, 1);
+    storage.retry();
+    while (errors.length < 2) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(errors[1][1].attempts, 2);
+    storage.close();
 });

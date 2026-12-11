@@ -133,6 +133,20 @@ export class AuthenticationHandshake {
 }
 
 /**
+ * Indicate that a message is the rejection of a server that requires authentication (`type = "rejected"`).
+ *
+ * Such a server sends it instead of processing the first message of a client that didn't authenticate, and closes the connection.
+ * @param {Message} message
+ */
+export function isRejection(message) {
+    try {
+        return decodeFields(message).get(TYPE_FIELD)?.content === "rejected";
+    } catch {
+        return false;
+    }
+}
+
+/**
  * Check the form of a handshake message, as `AuthenticationHandshake` of soil-security-swift does.
  * @param {Message} message
  * @returns {Map<string, Value>}

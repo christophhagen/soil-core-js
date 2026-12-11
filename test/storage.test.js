@@ -131,6 +131,18 @@ describe("Path rules", () => {
 
 describe("In-memory storage", () => {
 
+    test("The history is limited", () => {
+        const storage = new InMemoryStorage({ historyLimit: 3 });
+        for (const time of range(0, 5)) storage.acceptSync(SampleTree.from({ a: time, b: { c: time } }, time));
+        // An older sample is removed right away
+        storage.acceptSync(new SampleTree([new Sample(-1, -1)]), ["a"]);
+        assert.deepStrictEqual(values(storage.samplesSync(["a"])), [2, 3, 4]);
+        storage.acceptSync(new SampleTree([new Sample(5, 5)]), ["a"]);
+        assert.deepStrictEqual(values(storage.samplesSync(["a"])), [3, 4, 5]);
+        assert.deepStrictEqual(values(storage.samplesSync(["b", "c"])), [2, 3, 4]);
+        assert.throws(() => new InMemoryStorage({ historyLimit: 0 }), RangeError);
+    });
+
     /** A storage with the samples 0..<100 at path `a`, inserted in random order, with the value as the timestamp */
     function storageWithSamples() {
         const storage = new InMemoryStorage();

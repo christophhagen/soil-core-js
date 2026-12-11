@@ -56,6 +56,11 @@ export class Sample {
     }
 }
 
+/** Indicate that a sample with time `a` is sorted before a sample with a different time `b`. Samples without time are sorted last. */
+function isBefore(a, b) {
+    return a !== null && (b === null || a < b);
+}
+
 /** Compare optional timestamps with a tolerance */
 function timesAreEqual(a, b, tolerance) {
     if (a === null || b === null) return a === b;
@@ -70,8 +75,11 @@ function timesAreEqual(a, b, tolerance) {
  * @returns {Sample[]} The samples, oldest first
  */
 export function uniqueSamples(samples) {
+    const array = Array.from(samples);
+    // Most samples are already sorted, with unique timestamps
+    if (array.every((sample, index) => index === 0 || isBefore(array[index - 1].time, sample.time))) return array;
     // The sort is stable, so the order of samples with the same timestamp is kept
-    const sorted = Array.from(samples).sort(Sample.compare);
+    const sorted = array.sort(Sample.compare);
     return sorted.filter((sample, index) => index + 1 === sorted.length || sample.time !== sorted[index + 1].time);
 }
 

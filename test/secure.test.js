@@ -66,10 +66,11 @@ describe("Authentication", { skip }, () => {
             assert.equal(storage.status, "closed");
         });
 
-        test("Unauthenticated clients can't access data", async () => {
-            const storage = connect(server.url, { ...options, requestTimeout: 0.5 });
-            await assert.rejects(storage.currentValue(["a"]), { name: "SoilTimeoutError" });
-            storage.close();
+        test("Unauthenticated clients are told that authentication is required", async () => {
+            const storage = connect(server.url, { ...options, requestTimeout: 2 });
+            await assert.rejects(storage.currentValue(["a"]), { name: "SoilAuthenticationError", reason: "authenticationRequired" });
+            assert.equal(storage.status, "closed");
+            assert.equal(storage.error.reason, "authenticationRequired");
         });
     });
 

@@ -1,4 +1,4 @@
-import { AuthenticationHandshake } from "./authentication.js";
+import { AuthenticationHandshake, isRejection } from "./authentication.js";
 import { getDefaultLogger } from "./log.js";
 import { SoilAuthenticationError, SoilConnectionError } from "./errors.js";
 import { JsonEncoding } from "./json-encoding.js";
@@ -9,7 +9,8 @@ import { JsonEncoding } from "./json-encoding.js";
  * @property {(message: import("./message.js").Message) => void} [didReceive] A message was received
  * @property {() => void} [didOpen] The connection was established (and authenticated)
  * @property {(willReconnect: boolean, error: Error|null) => void} [didClose] The connection was lost, or could not be established.
- *   `error` is set if the authentication failed.
+ *   `error` is the reason: a `SoilAuthenticationError` if the authentication failed, or a `SoilConnectionError` with the close code
+ *   of the websocket. It's `null` if the connection was closed by calling `close()`.
  */
 
 /**
@@ -20,6 +21,8 @@ import { JsonEncoding } from "./json-encoding.js";
  *
  * With an `authentication` method, each connection is authenticated with a handshake
  * before it's reported as open, as expected by soil-security-swift.
+ * Without one, a server that requires authentication rejects the client, which closes the connection
+ * permanently with a `SoilAuthenticationError` with the reason `authenticationRequired`.
  */
 export class WebSocketConnection {
 
@@ -35,6 +38,10 @@ export class WebSocketConnection {
     #isReady = false;
     #reconnectTimer = null;
     #failedAttempts = 0;
+    /** Indicate that the current socket was opened (and authenticated if required) */
+    #wasOpen = false;
+    /** Indicate that the current socket received a message after it was opened */
+    #hasReceived = false;
     /** Indicate if the connection should be established */
     #active = false;
 
@@ -80,6 +87,11 @@ export class WebSocketConnection {
         return this.#isReady && this.#socket?.readyState === 1;
     }
 
+    /** The number of consecutive connection attempts that failed, reset when a connection is established */
+    get failedAttempts() {
+        return this.#failedAttempts;
+    }
+
     /**
      * Set the object handling the events of the connection.
      * @param {ConnectionReceiver} receiver
@@ -108,6 +120,17 @@ export class WebSocketConnection {
     }
 
     /**
+     * Connect immediately, instead of waiting for the next attempt after a failure.
+     * Does nothing while a connection is established or being established, or after closing.
+     */
+    retry() {
+        if (!this.#active || this.#socket) return;
+        clearTimeout(this.#reconnectTimer);
+        this.#reconnectTimer = null;
+        this.#connect();
+    }
+
+    /**
      * Send a message.
      * @param {import("./message.js").Message} message
      * @throws {SoilConnectionError} if the connection is not open (or not yet authenticated)
@@ -122,6 +145,8 @@ export class WebSocketConnection {
         const { WebSocket, protocols } = this.#options;
         const socket = protocols === undefined ? new WebSocket(this.#url) : new WebSocket(this.#url, protocols);
         this.#socket = socket;
+        this.#wasOpen = false;
+        this.#hasReceived = false;
         socket.binaryType = "arraybuffer";
         socket.onopen = () => {
             if (socket !== this.#socket) return;
@@ -135,19 +160,20 @@ export class WebSocketConnection {
             if (socket === this.#socket) this.#didReceive(event.data);
         };
         // Errors are always followed by a close event
-        socket.onclose = () => {
+        socket.onclose = (event) => {
             if (socket !== this.#socket) return;
             if (this.#handshake) {
                 // The handshake may still process the rejection sent before closing, and then handles the closing
                 this.#handshake.finish(new SoilAuthenticationError("connectionClosed"));
             } else {
-                this.#didClose(null);
+                this.#didClose(this.#closeError(event));
             }
         };
     }
 
     #didOpen() {
         this.#failedAttempts = 0;
+        this.#wasOpen = true;
         this.#isReady = true;
         this.#receiver.didOpen?.();
     }
@@ -186,7 +212,7 @@ export class WebSocketConnection {
         this.#handshake = null;
         if (socket.readyState !== 1) {
             // Closed right after the acceptance
-            this.#didClose(null);
+            this.#didClose(this.#closeError({}));
             return;
         }
         const received = handshake.complete();
@@ -220,9 +246,30 @@ export class WebSocketConnection {
         }
         if (this.#handshake) {
             this.#handshake.push(message);
-        } else {
-            this.#receiver.didReceive?.(message);
+            return;
         }
+        const isFirst = !this.#hasReceived;
+        this.#hasReceived = true;
+        if (isFirst && !this.#options.authentication && isRejection(message)) {
+            // The server requires authentication. Connecting again without it would be rejected again.
+            this.#stop(new SoilAuthenticationError("authenticationRequired"));
+            return;
+        }
+        this.#receiver.didReceive?.(message);
+    }
+
+    /**
+     * Describe why the current socket was closed.
+     * @param {{code?: number, reason?: string}} event The close event of the websocket
+     */
+    #closeError({ code = null, reason = "" }) {
+        const wasOpen = this.#wasOpen;
+        const detail = [code !== null && `code ${code}`, reason].filter(Boolean).join(": ");
+        const message = wasOpen
+            ? `The connection was lost${detail ? ` (${detail})` : ""}`
+            : `Unable to connect to ${this.#url}${detail ? ` (${detail})` : ""}`;
+        // The attempt is counted when the reconnection is scheduled
+        return new SoilConnectionError(message, { code, closeReason: reason, attempts: this.#failedAttempts + 1, wasOpen });
     }
 
     /** Close the connection permanently */
@@ -255,6 +302,7 @@ export class WebSocketConnection {
     #reset() {
         this.#socket = null;
         this.#isReady = false;
+        this.#wasOpen = false;
         this.#handshake?.finish(new SoilAuthenticationError("connectionClosed"));
         this.#handshake = null;
     }

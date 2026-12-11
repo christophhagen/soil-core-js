@@ -4,14 +4,17 @@
   "description": "SOIL client for browsers and Node.js, using JSON over websockets",
   "type": "module",
   "private": true,
-  "exports": "./src/index.js",
-  "files": ["src"],
+  "exports": { ".": { "types": "./types/index.d.ts", "default": "./src/index.js" } },
+  "types": "./types/index.d.ts",
+  "files": ["src", "types"],
   "sideEffects": false,
   "engines": { "node": ">=22" },
   "scripts": {
     "test": "node --test test/*.test.js",
+    "build:types": "tsc -p .",
     "build:server": "swift build -c release --package-path test/server",
     "server": "test/server/.build/release/SoilTestServer 8080 --demo",
     "example": "node examples/serve.js"
-  }
+  },
+  "devDependencies": { "typescript": "^7.0.2" }
 }

@@ -1,0 +1,17 @@
+{
+    // Creates the type declarations in `types` from the JSDoc comments: npm run build:types
+    "compilerOptions": {
+        "allowJs": true,
+        "checkJs": false,
+        "declaration": true,
+        "emitDeclarationOnly": true,
+        "outDir": "types",
+        "rootDir": "src",
+        "module": "nodenext",
+        "target": "es2022",
+        "lib": ["es2023", "dom"],
+        "skipLibCheck": true,
+        "strict": false
+    },
+    "include": ["src"]
+}

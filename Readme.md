@@ -141,6 +141,14 @@ The rules are tracked locally with `PathRules`, and restored after reconnecting.
 `SampleTree` provides `newestSample`, `currentSample` (the newest sample that is not in the future), `node(path)`, `nodes()`,
 `numberOfNodesWithSamples`, `totalNumberOfSamples`, `equals(other, { timeTolerance })`, and conversion to objects with `toJS()` (the reverse of `SampleTree.from()`).
 
+### Paths
+
+Paths are arrays of strings, e.g. `["room", "temperature"]`. `hasPrefix()`, `removePrefix()`, `commonPrefix()` and `comparePaths()` work with them.
+`formatPath()` and `parsePath()` convert them to text like `/room/temperature`, which is convenient but loses components that contain `/` or are empty.
+`formatEscapedPath()` and `parseEscapedPath()` escape these (`\/`, `\\`, and `\e` for an empty component), so that all paths are converted back unchanged, e.g. to edit paths as text.
+
+`isSecure(url)` checks whether a websocket address is encrypted or local (as required to send tokens), and `now()` and `toSeconds(time)` convert timestamps to seconds.
+
 ## Connection
 
 ```js
@@ -149,9 +157,19 @@ const stop = storage.onStatus((status, error) => { }); // "connecting", "connect
 storage.close();
 ```
 
-`error` (also available as `storage.error`) is the reason why the last connection attempt failed, e.g. a `SoilAuthenticationError`.
+`error` (also available as `storage.error`) is the reason why the last connection attempt failed: a `SoilAuthenticationError`,
+or a `SoilConnectionError` that describes how the websocket was closed. The status `connecting` is reported again with an error for each failed attempt.
+
+| Property | Description |
+| --- | --- |
+| `code`, `closeReason` | The close code of the websocket (e.g. `1006` if it couldn't connect) and the reason sent by the server, if any |
+| `attempts` | The number of consecutive failed attempts, including this one |
+| `wasOpen` | Indicates that the connection was established before it was lost |
+
+Browsers don't reveal why a websocket couldn't be opened (e.g. an unreachable server, or an untrusted certificate), so the code is `1006` in all these cases.
 
 The connection is established again automatically when it's lost, and all subscriptions are restored.
+The delay between attempts increases up to `maxReconnectDelay`. `storage.retry()` connects immediately instead, e.g. when the user asks for it.
 While not connected, operations wait until they are sent, or fail when the `requestTimeout` is up (`SoilTimeoutError`).
 If the connection is lost while waiting for a response, then reading is repeated. Writes and deletions that were already sent are not repeated.
 
@@ -220,8 +238,12 @@ Its `reason` is one of the cases of `AuthenticationError` in soil-security-swift
 | `timedOut` | The handshake didn't complete within `authenticationTimeout` | Yes |
 | `connectionClosed` | The connection was closed during the handshake | Yes |
 | `invalidMessage` | The server sent an unexpected message, e.g. if it doesn't use the same method | Yes |
+| `authenticationRequired` | The client has no `authentication`, but the server requires it | No |
 
 Errors that cause the client to connect again are reported through `onStatus()` with the status `connecting`.
+
+A server that requires authentication rejects clients without a handshake (`type = "rejected"`) and closes the connection.
+A client without `authentication` recognizes this rejection if it's the first message after connecting, and closes with the reason `authenticationRequired`, instead of connecting again.
 
 - The token is sent as is, so `TokenAuthentication` only sends it over `wss://`, or to the local machine (`localhost`, `127.0.0.1`, `[::1]`). Use `{ allowInsecure: true }` to send it anyway.
 - The handshake only authenticates the start of the connection. Use `wss://` to also protect the connection afterwards.
@@ -242,7 +264,7 @@ Operations return promises, which correspond to the requests of the Swift implem
 | `RemoteObservableStorage` | Access a remote observable storage (`connect()` creates one for a websocket) |
 | `RemoteStorage`, `RemoteObservable` | Access a remote storage, or a remote observable |
 | `RemoteTransmitter`, `RemoteConnection` | Receive data that a remote sends without being asked, and send data to it |
-| `InMemoryStorage` | Keep data in memory. Changes are applied immediately, and `treeSync()`, `samplesSync()` etc. provide synchronous access |
+| `InMemoryStorage` | Keep data in memory. Changes are applied immediately, and `treeSync()`, `samplesSync()` etc. provide synchronous access. `{ historyLimit }` keeps only the newest samples of each path |
 | `ObservingStorage` | Make a storage observable |
 | `SharedObservingStorage` | Share a storage between observers with their own subscriptions (`makeClient()`) |
 | `HostedStorage`, `HostedObservable`, `HostedObservableStorage` | Make a component accessible over a connection |
@@ -394,6 +416,11 @@ The message types, the encodings and the behavior of the components match soil-c
 
 The library doesn't include a websocket server or file storage.
 Encodings can be provided as an object with `encode(message)` and `decode(data)`.
+
+## Types
+
+The modules are plain JavaScript with JSDoc comments. Type declarations for TypeScript and editors are in [types](types), and are used automatically when importing the package.
+After changing the sources, update them with `npm run build:types` (a test checks that they are up to date).
 
 ## Testing
 

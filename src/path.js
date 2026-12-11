@@ -63,6 +63,7 @@ export function hasPrefix(path, prefix) {
  * Create a path from a string with components separated by `/`, e.g. `/room/temperature`.
  *
  * Only use this for convenience (e.g. HTML attributes), since path components may contain `/`.
+ * Use `formatEscapedPath()` and `parseEscapedPath()` for a reversible conversion.
  * Leading, trailing and repeated separators are ignored.
  * @param {string} string
  * @returns {Path}
@@ -78,6 +79,51 @@ export function parsePath(string) {
  */
 export function formatPath(path) {
     return "/" + path.join("/");
+}
+
+/**
+ * Create a string from a path, which `parseEscapedPath()` converts back to the same path, e.g. to show and edit paths as text.
+ *
+ * Components are separated by `/`, as by `formatPath()`. `/` and `\` in components are escaped with `\`,
+ * and empty components are written as `\e`. Paths without these characters are formatted as by `formatPath()`.
+ * @param {Path} path
+ * @returns {string}
+ */
+export function formatEscapedPath(path) {
+    return "/" + path.map((component) => (component === "" ? "\\e" : component.replace(/[\\/]/g, "\\$&"))).join("/");
+}
+
+/**
+ * Create a path from a string created by `formatEscapedPath()`.
+ *
+ * Leading, trailing and repeated separators are ignored, as well as whitespace around the string.
+ * @param {string} string
+ * @returns {Path}
+ */
+export function parseEscapedPath(string) {
+    const path = [];
+    let current = "";
+    let isEmptyComponent = false;
+    const finish = () => {
+        if (current !== "" || isEmptyComponent) path.push(current);
+        current = "";
+        isEmptyComponent = false;
+    };
+    const text = string.trim();
+    for (let index = 0; index < text.length; index += 1) {
+        const character = text[index];
+        if (character === "\\" && index + 1 < text.length) {
+            index += 1;
+            if (text[index] === "e" && current === "") isEmptyComponent = true;
+            else current += text[index];
+        } else if (character === "/") {
+            finish();
+        } else {
+            current += character;
+        }
+    }
+    finish();
+    return path;
 }
 
 /**

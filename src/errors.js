@@ -9,8 +9,38 @@ export class SoilError extends Error {
 /** A message could not be encoded or decoded */
 export class SoilEncodingError extends SoilError {}
 
-/** The connection was closed before an operation completed */
-export class SoilConnectionError extends SoilError {}
+/**
+ * The connection was closed before an operation completed, or a connection attempt failed.
+ *
+ * Errors of failed connection attempts (reported by `onStatus()`) also describe how the websocket was closed.
+ */
+export class SoilConnectionError extends SoilError {
+
+    /** @type {number|null} The close code of the websocket, e.g. `1006` if it closed abnormally, if known */
+    code;
+    /** @type {string} The reason given by the server for closing, if any */
+    closeReason;
+    /** @type {number} The number of consecutive failed connection attempts, including this one (`0` if not known) */
+    attempts;
+    /** @type {boolean} Indicate that the connection was established before it closed */
+    wasOpen;
+
+    /**
+     * @param {string} message
+     * @param {Object} [options] The options of `Error` (e.g. `cause`), and:
+     * @param {number|null} [options.code]
+     * @param {string} [options.closeReason]
+     * @param {number} [options.attempts]
+     * @param {boolean} [options.wasOpen]
+     */
+    constructor(message, { code = null, closeReason = "", attempts = 0, wasOpen = false, ...options } = {}) {
+        super(message, options);
+        this.code = code;
+        this.closeReason = closeReason;
+        this.attempts = attempts;
+        this.wasOpen = wasOpen;
+    }
+}
 
 /** No (complete) response was received in time */
 export class SoilTimeoutError extends SoilError {}
@@ -22,6 +52,7 @@ const AUTHENTICATION_FAILURES = {
     connectionClosed: "The connection was closed during the authentication",
     invalidMessage: "The server sent a message that does not fit the authentication handshake",
     insecureConnection: "The token is only sent over secure connections (wss://) or to the local machine",
+    authenticationRequired: "The server requires authentication",
 };
 
 /**
@@ -29,7 +60,8 @@ const AUTHENTICATION_FAILURES = {
  *
  * The `reason` matches the cases of `AuthenticationError` in soil-security-swift:
  * `rejected`, `serverNotAuthenticated`, `timedOut`, `connectionClosed` or `invalidMessage`,
- * and `insecureConnection` if a token would be sent unencrypted.
+ * `insecureConnection` if a token would be sent unencrypted, and `authenticationRequired`
+ * if the server rejected a client that is configured without authentication.
  */
 export class SoilAuthenticationError extends SoilError {
 

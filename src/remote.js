@@ -41,6 +41,7 @@ export function connect(url, options = {}) {
  * @property {(receiver: import("./websocket-connection.js").ConnectionReceiver) => void} setReceiver Set the handler of received messages and status changes
  * @property {() => void} close Close the connection permanently
  * @property {boolean} [isOpen] Indicate that messages can be sent
+ * @property {() => void} [retry] Connect immediately, instead of waiting for the next attempt after a failure
  */
 
 // Functions shared by the base class and the mixins, which are not part of the public interface
@@ -119,7 +120,8 @@ export class RemoteComponent {
     }
 
     /**
-     * The reason why the last connection attempt failed, e.g. a `SoilAuthenticationError`, or `null`.
+     * The reason why the last connection attempt failed, or `null`:
+     * a `SoilAuthenticationError`, or a `SoilConnectionError` that describes how the websocket was closed.
      * @returns {Error|null}
      */
     get error() {
@@ -130,7 +132,7 @@ export class RemoteComponent {
      * Get notified about the current status, and all changes to it.
      * @param {(status: ConnectionStatus, error: Error|null) => void} callback
      *   Called with the status, and the reason why the last connection attempt failed (see `error`).
-     *   Also called for each failed attempt with an error, e.g. when the authentication timed out.
+     *   Also called for each failed attempt with an error, e.g. when the server is unreachable, or the authentication timed out.
      * @returns {() => void} A function to stop notifications
      */
     onStatus(callback) {
@@ -138,6 +140,14 @@ export class RemoteComponent {
         this.#statusCallbacks.add(entry);
         notify(this.logger, callback, this.#status, this.#error);
         return () => { this.#statusCallbacks.delete(entry); };
+    }
+
+    /**
+     * Connect immediately, instead of waiting for the next attempt after a failure (e.g. when the user asks to retry).
+     * Only has an effect for connections that support it, like `WebSocketConnection`.
+     */
+    retry() {
+        if (this.#status === "connecting") this.connection.retry?.();
     }
 
     /** Close the connection. All pending operations fail, and observers receive no further updates. */
@@ -294,9 +304,43 @@ export class RemoteComponent {
 // MARK: Storage
 
 /**
+ * The functions of `RemoteStorage`.
+ * @typedef {import("./components.js").StorageFunctions & {
+ *   tree(path: import("./path.js").Path, options?: import("./components.js").RequestOptions & {timeout?: number}): Promise<SampleTree>,
+ *   accept(tree: SampleTree, path?: import("./path.js").Path, options?: {timeout?: number}): Promise<void>,
+ *   delete(path: import("./path.js").Path, options?: import("./components.js").RequestOptions & {timeout?: number}): Promise<void>,
+ * }} RemoteStorageFunctions
+ */
+
+/**
+ * The functions of `RemoteObservable`.
+ * @typedef {Object} RemoteObservableFunctions
+ * @property {PathRules} rules A copy of the current subscription rules
+ * @property {(path: import("./path.js").Path, depth?: number|null) => Promise<void>} include
+ * @property {(path: import("./path.js").Path, depth?: number|null) => Promise<void>} exclude
+ * @property {(path: import("./path.js").Path, depth?: number|null) => Promise<void>} deleteRules
+ * @property {(path: import("./path.js").Path) => boolean} isSubscribed
+ * @property {(tree: SampleTree, path?: import("./path.js").Path) => SampleTree|null} reduce
+ * @property {(receiver: import("./components.js").Receiver|null) => void} setReceiver
+ * @property {() => import("./components.js").Receiver|null} getReceiver
+ * @property {(path: import("./path.js").Path, callback: (tree: SampleTree, path: import("./path.js").Path) => void, options?: {depth?: number|null}) => () => void} observe
+ *   Get notified about new data at a path and below
+ */
+
+/**
+ * The functions to watch single paths of `RemoteObservableStorage`.
+ * @typedef {Object} WatchingFunctions
+ * @property {(path: import("./path.js").Path, callback: (sample: import("./sample-tree.js").Sample|null) => void, options?: {onError?: (error: Error) => void}) => () => void} watch
+ *   Get the current sample of a single path (or `null`), and all changes to it
+ * @property {(path: import("./path.js").Path, callback: (samples: readonly import("./sample-tree.js").Sample[]) => void, options?: {duration?: number, limit?: number, onError?: (error: Error) => void}) => () => void} watchSamples
+ *   Get the recent samples of a single path (oldest first), and all changes
+ */
+
+/**
  * Add reading, writing and deleting to a remote component.
  * @template {new (...args: any[]) => RemoteComponent} T
  * @param {T} Base
+ * @returns {T & (new (...args: any[]) => RemoteStorageFunctions)}
  */
 function withRemoteStorage(Base) {
     return class extends withStorageFunctions(Base) {
@@ -370,6 +414,7 @@ function withRemoteStorage(Base) {
  * Add subscriptions to a remote component.
  * @template {new (...args: any[]) => RemoteComponent} T
  * @param {T} Base
+ * @returns {T & (new (...args: any[]) => RemoteObservableFunctions)}
  */
 function withRemoteObservable(Base) {
     return class extends Base {
@@ -592,7 +637,9 @@ function select(tree, treePath, path, depth) {
 
 /**
  * Add functions to read and observe the data of a single path.
- * @param {*} Base A class with the functions of `withRemoteStorage` and `withRemoteObservable`
+ * @template {new (...args: any[]) => RemoteComponent & RemoteStorageFunctions & RemoteObservableFunctions} T
+ * @param {T} Base A class with the functions of `withRemoteStorage` and `withRemoteObservable`
+ * @returns {T & (new (...args: any[]) => WatchingFunctions)}
  */
 function withWatching(Base) {
     return class extends Base {
@@ -642,13 +689,24 @@ function withWatching(Base) {
          * @returns {() => void} A function to stop watching
          */
         watchSamples(path, callback, { duration = Infinity, limit = 1000, ...options } = {}) {
+            /** The current samples, sorted with unique timestamps */
             let samples = [];
             let received = null; // Samples that arrive while loading
+            /** Add samples. Later samples replace earlier ones with the same timestamp. */
+            const add = (added) => {
+                added = uniqueSamples(added);
+                if (added.length === 0) return;
+                // Most samples are newer than the existing ones, so sorting is only needed otherwise
+                const last = samples.at(-1);
+                samples = !last || last.time < added[0].time ? samples.concat(added) : uniqueSamples(samples.concat(added));
+            };
             const update = () => {
+                // Remove the samples that are too old, or exceed the limit
                 const start = now() - duration;
-                // Later samples replace earlier ones with the same timestamp
-                samples = uniqueSamples(samples).filter(({ time }) => time > start).slice(-limit);
-                callback([...samples]);
+                let first = Math.max(0, samples.length - limit);
+                while (first < samples.length && samples[first].time <= start) first += 1;
+                if (first > 0) samples = samples.slice(first);
+                callback(Object.freeze([...samples]));
             };
             return this.#load(path, {
                 ...options,
@@ -660,12 +718,13 @@ function withWatching(Base) {
                 },
                 didLoad: (loaded) => {
                     // Changes may already be part of the result, and replace the loaded samples otherwise
-                    samples = [...loaded, ...received];
+                    samples = [];
+                    add([...loaded, ...received]);
                     received = null;
                     update();
                 },
                 didFail: () => {
-                    samples = [...samples, ...received];
+                    add(received);
                     received = null;
                     update();
                 },
@@ -676,7 +735,7 @@ function withWatching(Base) {
                         received.push(...newSamples.filter(({ time }) => time !== null));
                         return;
                     }
-                    samples = [...samples, ...newSamples.map((sample) => sample.withTimeSet())];
+                    add(newSamples.map((sample) => sample.withTimeSet()));
                     update();
                 },
             });
@@ -736,7 +795,19 @@ export class RemoteStorage extends withRemoteStorage(RemoteComponent) {}
  * Received data that matches the rules is forwarded to the receiver (see `setReceiver()`), and to the callbacks of `observe()`.
  * The rules are restored after reconnecting.
  */
-export class RemoteObservable extends withRemoteObservable(RemoteComponent) {}
+export class RemoteObservable extends withRemoteObservable(RemoteComponent) {
+
+    /**
+     * @param {MessageConnection} connection The connection, which should not be opened yet
+     * @param {Object} [options]
+     * @param {number} [options.requestTimeout] See `RemoteComponent`
+     * @param {import("./log.js").Logger} [options.logger] See `RemoteComponent`
+     * @param {number} [options.unsubscribeDelay] The number of seconds to keep a subscription of `observe()` without observers (default: 1)
+     */
+    constructor(connection, options = {}) {
+        super(connection, options);
+    }
+}
 
 /**
  * Access a remote storage, and observe changes to the data.
@@ -744,7 +815,19 @@ export class RemoteObservable extends withRemoteObservable(RemoteComponent) {}
  * The remote component is expected to be a `HostedObservableStorage`.
  * When the connection is lost, all subscriptions are restored after reconnecting.
  */
-export class RemoteObservableStorage extends withWatching(withRemoteObservable(withRemoteStorage(RemoteComponent))) {}
+export class RemoteObservableStorage extends withWatching(withRemoteObservable(withRemoteStorage(RemoteComponent))) {
+
+    /**
+     * @param {MessageConnection} connection The connection, which should not be opened yet
+     * @param {Object} [options]
+     * @param {number} [options.requestTimeout] See `RemoteComponent`
+     * @param {import("./log.js").Logger} [options.logger] See `RemoteComponent`
+     * @param {number} [options.unsubscribeDelay] The number of seconds to keep a subscription of `observe()` without observers (default: 1)
+     */
+    constructor(connection, options = {}) {
+        super(connection, options);
+    }
+}
 
 /**
  * Receive data from a remote component that sends data without being asked, e.g. a sensor.

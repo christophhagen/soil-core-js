@@ -3,7 +3,8 @@ export { SoilError, SoilEncodingError, SoilConnectionError, SoilTimeoutError, So
 export { Value } from "./value.js";
 export { Sample, SampleTree } from "./sample-tree.js";
 export { MessageType, Message } from "./message.js";
-export { formatPath, parsePath, hasPrefix, removePrefix, commonPrefix, comparePaths } from "./path.js";
+export { formatPath, parsePath, formatEscapedPath, parseEscapedPath, hasPrefix, removePrefix, commonPrefix, comparePaths } from "./path.js";
+export { toSeconds, now } from "./time.js";
 export { PathRules } from "./path-rules.js";
 export { withStorageFunctions } from "./components.js";
 
@@ -19,7 +20,7 @@ export { JsonEncoding, CompactJsonEncoding, JsonValueEncoding, CompactJsonValueE
 export { BinaryEncoding, BinaryValueEncoding } from "./binary-encoding.js";
 
 // Connections
-export { WebSocketConnection } from "./websocket-connection.js";
+export { WebSocketConnection, isSecure } from "./websocket-connection.js";
 export { LocalConnection } from "./local-connection.js";
 export { ByteRingBuffer, SyncByteLengthFraming, StreamConnection } from "./framing.js";
 export { AuthenticationHandshake, TokenAuthentication, ChallengeResponseAuthentication } from "./authentication.js";
