@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Node.js ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22", "24"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - name: Install
+        run: npm ci
+      - name: Test
+        # The integration tests are skipped, since the Swift server is not built
+        run: npm test
+
+  integration:
+    name: Integration (macOS, Swift server)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Versions
+        run: |
+          swift --version
+          openssl version
+      - uses: actions/cache@v6
+        with:
+          path: test/server/.build
+          key: swift-server-${{ runner.os }}-${{ hashFiles('test/server/Package.resolved', 'test/server/Sources/**') }}
+          restore-keys: swift-server-${{ runner.os }}-
+      - name: Build server
+        run: npm run build:server
+      - name: Install
+        run: npm ci
+      - name: Test
+        run: npm test

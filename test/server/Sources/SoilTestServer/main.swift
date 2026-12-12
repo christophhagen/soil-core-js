@@ -6,11 +6,12 @@ import SoilAuthentication
 import SoilSecurity
 import SoilWebsocket
 
-// Usage: SoilTestServer [port] [--demo] [--text] [--tls] [--token <token>] [--key <identity>:<base64 key>]
+// Usage: SoilTestServer [port] [--demo] [--text] [--tls <folder>] [--token <token>] [--key <identity>:<base64 key>]
 //                       [--signature <identity>:<base64 public key>] [--server-key <base64 private key>]
 // --demo: Continuously write simulated data below `/demo`
 // --text: Send text instead of binary websocket messages
-// --tls: Use secure websockets (`wss://`) with the test certificates in `test/certificates`
+// --tls: Use secure websockets (`wss://`) with the certificate `server.pem` and the key `server-key.pem` in the folder,
+//        created by `test/certificates.js` for the tests
 // --token: Require token authentication
 // --key: Require shared key authentication, with a single client identity and key. The server has the identity `server`.
 // --signature: Require signature authentication, with a single client identity and Ed25519 public key (32 bytes)
@@ -80,9 +81,9 @@ enum Authentication {
     }
 }
 
-/// The TLS configuration with the test certificates, which are valid for `localhost` and `127.0.0.1`
-func testCertificates() throws -> TLSConfiguration {
-    let folder = URL(fileURLWithPath: #filePath).appending(path: "../../../../certificates").standardized
+/// The TLS configuration with the certificate and key in a folder
+func loadTLSConfiguration(folder path: String) throws -> TLSConfiguration {
+    let folder = URL(fileURLWithPath: path)
     let certificates = try NIOSSLCertificate.fromPEMFile(folder.appending(path: "server.pem").path)
     let key = try NIOSSLPrivateKey(file: folder.appending(path: "server-key.pem").path, format: .pem)
     return .makeServerConfiguration(certificateChain: certificates.map { .certificate($0) }, privateKey: .privateKey(key))
@@ -121,8 +122,8 @@ if arguments.contains("--demo") {
     }
 }
 
-let isSecure = arguments.contains("--tls")
-let tlsConfiguration = isSecure ? try testCertificates() : nil
+let tlsConfiguration = try option("--tls").map(loadTLSConfiguration(folder:))
+let isSecure = tlsConfiguration != nil
 func startServer(host: String, port: Int) async throws -> WebSocketServer {
     try await WebSocketServer(host: host, port: port, path: "/soil", configuration: configuration, tlsConfiguration: tlsConfiguration)
 }

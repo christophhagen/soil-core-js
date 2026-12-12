@@ -1,13 +1,31 @@
 {
-  "originHash" : "39329dea469ec8a02856a1311117fa0f1f66dc3e5d5a4a0d72ef744c7cebc51a",
+  "originHash" : "07f2429ab4927beaf197f37df0cd73e4c3b38b9d4a5fd3d1137c93837caf1964",
   "pins" : [
     {
       "identity" : "soil-core-swift",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/DLR-RB/soil-core-swift.git",
       "state" : {
-        "revision" : "de6ed6c53dfa9d1331a9034dddafb0cae8bc2937",
-        "version" : "1.0.0"
+        "revision" : "ff768a6ff1c24265ff6e20988e9720ef5a5a127c",
+        "version" : "1.0.1"
+      }
+    },
+    {
+      "identity" : "soil-security-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/christophhagen/soil-security-swift.git",
+      "state" : {
+        "branch" : "main",
+        "revision" : "21ee21329e16ef2a169427384b7f59e32c8fc9bf"
+      }
+    },
+    {
+      "identity" : "soil-websocket-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/christophhagen/soil-websocket-swift.git",
+      "state" : {
+        "revision" : "b94a6f1c000a1266f327a54280050f89cc5f73cb",
+        "version" : "1.0.1"
       }
     },
     {
@@ -51,8 +69,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-nio.git",
       "state" : {
-        "revision" : "7b21dca05cdb80b9806b3000ccc375d3306544e5",
-        "version" : "2.105.3"
+        "revision" : "7934ad32eaff7925ae07ec4eb1b06e7cfaabd0c8",
+        "version" : "2.106.0"
       }
     },
     {
@@ -60,8 +78,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-nio-ssl.git",
       "state" : {
-        "revision" : "e6f8ff479955f619238063b7897269997e739fa6",
-        "version" : "2.37.8"
+        "revision" : "ed3f2e75492a4a9349119cfab0a9d3d8121b18f2",
+        "version" : "2.38.1"
       }
     },
     {
@@ -69,8 +87,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-system.git",
       "state" : {
-        "revision" : "640e5755b5826f4437eaeedd366fd776737db62c",
-        "version" : "1.9.0"
+        "revision" : "97add3185a407c9c2a8b5a09578c49bda2706dba",
+        "version" : "1.9.1"
       }
     }
   ],

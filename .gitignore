@@ -3,3 +3,6 @@
 node_modules
 .swiftpm
 .vscode/
+*.log
+coverage/
+.env*

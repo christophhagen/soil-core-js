@@ -1,14 +1,41 @@
 {
-  "name": "soil-core-js",
-  "version": "0.1.0",
+  "name": "soil-core",
+  "version": "1.0.0",
   "description": "SOIL client for browsers and Node.js, using JSON over websockets",
+  "keywords": [
+    "soil",
+    "websocket",
+    "iot",
+    "time-series",
+    "database",
+    "client"
+  ],
+  "license": "MIT",
+  "author": "Christoph Hagen <info@christophhagen.de>",
+  "homepage": "https://github.com/christophhagen/soil-core-js#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/christophhagen/soil-core-js.git"
+  },
+  "bugs": {
+    "url": "https://github.com/christophhagen/soil-core-js/issues"
+  },
   "type": "module",
-  "private": true,
-  "exports": { ".": { "types": "./types/index.d.ts", "default": "./src/index.js" } },
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
   "types": "./types/index.d.ts",
-  "files": ["src", "types"],
+  "files": [
+    "src",
+    "types"
+  ],
   "sideEffects": false,
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "test": "node --test test/*.test.js",
     "build:types": "tsc -p .",
@@ -16,5 +43,7 @@
     "server": "test/server/.build/release/SoilTestServer 8080 --demo",
     "example": "node examples/serve.js"
   },
-  "devDependencies": { "typescript": "^7.0.2" }
+  "devDependencies": {
+    "typescript": "^7.0.2"
+  }
 }

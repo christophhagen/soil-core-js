@@ -2,12 +2,12 @@
 // Runs in its own process, since it changes the trusted certificates of Node.js.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
 import tls from "node:tls";
 import { generateKeyPairSync } from "node:crypto";
 import { connect, SharedKeyAuthentication, SignatureAuthentication, SoilConnectionError, TokenAuthentication } from "../src/index.js";
 import { skipWithoutServer, startServer as start } from "./swift-server.js";
+import { createTestCertificates, skipWithoutOpenSSL } from "./certificates.js";
 
 /** The started servers, which are stopped at the end, also if a test fails */
 const servers = [];
@@ -19,10 +19,13 @@ async function startServer(...args) {
     return server;
 }
 
-/** The test certificate authority, which issued the certificate of the server (for `localhost` and `127.0.0.1`) */
-const authority = readFileSync(new URL("certificates/ca.pem", import.meta.url), "utf8");
+const skip = skipWithoutServer || skipWithoutOpenSSL
+    || (tls.setDefaultCACertificates ? false : "Requires tls.setDefaultCACertificates (Node.js 22.19 or later)");
 
-const skip = skipWithoutServer || (tls.setDefaultCACertificates ? false : "Requires tls.setDefaultCACertificates (Node.js 22.19 or later)");
+/** The certificate authority created for the tests, which issued the certificate of the server (for `localhost` and `127.0.0.1`) */
+const certificates = skip ? null : createTestCertificates();
+const authority = certificates?.authority;
+after(() => certificates?.remove());
 
 const KEY = Uint8Array.from({ length: 32 }, (_, index) => index * 3);
 /** An Ed25519 key pair, as the Web Crypto keys of JavaScript, and the raw keys for the server (base64) */
@@ -49,7 +52,7 @@ async function roundTrip(storage) {
 describe("Secure websockets", { skip }, () => {
 
     let server;
-    before(async () => { server = await startServer(0, "--tls"); });
+    before(async () => { server = await startServer(0, "--tls", certificates.folder); });
     after(() => server.stop());
 
     test("Certificates of unknown authorities are rejected", async () => {
@@ -74,7 +77,7 @@ describe("Authentication", { skip }, () => {
 
     describe("Token", () => {
         let server;
-        before(async () => { server = await startServer(0, "--tls", "--token", "secret"); });
+        before(async () => { server = await startServer(0, "--tls", certificates.folder, "--token", "secret"); });
         after(() => server.stop());
 
         test("Valid token", async () => {
@@ -99,7 +102,7 @@ describe("Authentication", { skip }, () => {
     describe("Shared key", () => {
         let server;
         const key = Buffer.from(KEY).toString("base64");
-        before(async () => { server = await startServer(0, "--tls", "--key", `sensor:${key}`); });
+        before(async () => { server = await startServer(0, "--tls", certificates.folder, "--key", `sensor:${key}`); });
         after(() => server.stop());
 
         const method = (options = {}) => new SharedKeyAuthentication({ identity: "sensor", key: KEY, remoteIdentity: "server", ...options });
@@ -136,7 +139,7 @@ describe("Authentication", { skip }, () => {
 
         test("Only the client is authenticated", async () => {
             const client = await ed25519();
-            const server = await startServer(0, "--tls", "--signature", `sensor:${client.rawPublic}`);
+            const server = await startServer(0, "--tls", certificates.folder, "--signature", `sensor:${client.rawPublic}`);
             const storage = connect(server.url, {
                 ...options, authentication: new SignatureAuthentication({ identity: "sensor", key: client.privateKey }),
             });
@@ -153,7 +156,7 @@ describe("Authentication", { skip }, () => {
 
         test("Mutual authentication", async () => {
             const [client, serverKey] = [await ed25519(), await ed25519()];
-            const server = await startServer(0, "--tls", "--signature", `sensor:${client.rawPublic}`, "--server-key", serverKey.rawPrivate);
+            const server = await startServer(0, "--tls", certificates.folder, "--signature", `sensor:${client.rawPublic}`, "--server-key", serverKey.rawPrivate);
             const method = (remoteKey) => new SignatureAuthentication({
                 identity: "sensor", key: client.privateKey, remoteKeys: (identity) => identity === "server" ? remoteKey : null,
             });
@@ -185,7 +188,7 @@ describe("Authentication", { skip }, () => {
     });
 
     test("Authentication after reconnecting", async () => {
-        let server = await startServer(0, "--tls", "--token", "secret");
+        let server = await startServer(0, "--tls", certificates.folder, "--token", "secret");
         const port = new URL(server.url).port;
         const storage = connect(server.url, { ...options, authentication: new TokenAuthentication("secret") });
         const values = [];
@@ -198,7 +201,7 @@ describe("Authentication", { skip }, () => {
             const stop = storage.onStatus((status) => { if (status === "connecting") { resolve(); queueMicrotask(() => stop()); } });
         });
         const write = storage.write(["reconnect"], 2);
-        server = await startServer(port, "--tls", "--token", "secret");
+        server = await startServer(port, "--tls", certificates.folder, "--token", "secret");
         await write;
         assert.equal((await storage.currentValue(["reconnect"])).content, 2);
         assert.equal(values.at(-1), 2);

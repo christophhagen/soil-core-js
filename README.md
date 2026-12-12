@@ -1,14 +1,40 @@
 # SOIL for JavaScript
 
-A JavaScript implementation of [SOIL](https://github.com/DLR-RB/soil-core-swift) for browsers and Node.js:
+[![CI](https://github.com/christophhagen/soil-core-js/actions/workflows/ci.yml/badge.svg)](https://github.com/christophhagen/soil-core-js/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/soil-core)](https://www.npmjs.com/package/soil-core)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE.txt)
+
+[SOIL](https://github.com/DLR-RB/soil-documentation) (States/Outputs/Inputs/Logic) is a general-purpose concept for data distribution and management:
+Data is represented as a tree of paths with timestamped values (samples), and exchanged with simple operations like write, read, delete and subscribe.
+A system is a collection of components (storages, observers, remote connections) that create and receive these trees through the same interfaces,
+so data is accessed the same way whether it is local or on a remote server.
+The reference implementation is [soil-core-swift](https://github.com/DLR-RB/soil-core-swift).
+
+This repository is a JavaScript implementation of SOIL for browsers and Node.js:
 Read, write and observe the data of a SOIL database, store data locally, and host components for other clients.
 Clients connect over websockets (`ws://` and `wss://`), compatible with [soil-websocket-swift](https://github.com/christophhagen/soil-websocket-swift), or over any other connection.
-Connections can be authenticated with the handshake of [soil-security-swift](https://github.com/DLR-RB/soil-security-swift).
+Connections can be authenticated with the handshake of [soil-security-swift](https://github.com/christophhagen/soil-security-swift).
 
 The library consists of plain JavaScript modules, without dependencies or a build step.
 
+## Installation
+
+```sh
+npm install soil-core
+```
+
+Browsers can load the modules directly, e.g. from a CDN, without a bundler:
+
 ```js
-import { connect } from "./src/index.js";
+import { connect } from "https://cdn.jsdelivr.net/npm/soil-core@1/src/index.js";
+```
+
+Or copy the [src](src) folder into your project, and import `src/index.js`.
+
+## Usage
+
+```js
+import { connect } from "soil-core";
 
 const storage = connect("ws://localhost:8080/soil");
 
@@ -206,11 +232,11 @@ Other options of the connection (e.g. client certificates) require a different i
 
 ## Authentication
 
-Browsers can't set HTTP headers for websockets, so connections are authenticated with a handshake of SOIL messages at the start of the connection, as specified by `SoilAuthentication` of [soil-security-swift](https://github.com/DLR-RB/soil-security-swift) (`docs/Authentication.md`).
+Browsers can't set HTTP headers for websockets, so connections are authenticated with a handshake of SOIL messages at the start of the connection, as specified by `SoilAuthentication` of [soil-security-swift](https://github.com/christophhagen/soil-security-swift) (`docs/Authentication.md`).
 The handshake is performed each time the connection is established: The method exchanges its messages, and then both sides confirm the result (`type = "accepted"`) before any other messages are sent.
 
 ```js
-import { connect, SharedKeyAuthentication, SignatureAuthentication, TokenAuthentication } from "./src/index.js";
+import { connect, SharedKeyAuthentication, SignatureAuthentication, TokenAuthentication } from "soil-core";
 
 // The client sends a token, which the server checks
 const storage = connect("wss://example.com/soil", { authentication: new TokenAuthentication("secret") });
@@ -409,7 +435,7 @@ let hosted = await HostedObservableStorage(host: await shared.makeClient(), thro
 [examples/dashboard](examples/dashboard) is a dashboard with a few widgets, implemented as custom elements.
 
 ```sh
-npm run build:server   # Requires soil-websocket-swift and soil-security-swift next to this repository
+npm run build:server   # Requires Swift 6.2 or later
 npm run server         # Start a server with simulated data on port 8080
 npm run example        # Open http://localhost:8000
 ```
@@ -442,9 +468,19 @@ After changing the sources, update them with `npm run build:types` (a test check
 ## Testing
 
 ```sh
-npm run build:server
+npm install            # TypeScript, to check the type declarations
+npm run build:server   # Optional: the Swift server for the integration tests
 npm test
 ```
 
-Requires Node.js 22 or later. The tests against the Swift implementation are skipped if the server is not built.
-The tests of secure websockets use the test certificates in [test/certificates](test/certificates), copied from soil-websocket-swift (for testing only, the private key is public).
+Requires Node.js 22 or later, and Swift 6.2 for the server. The tests against the Swift implementation are skipped if the server is not built.
+The tests of secure websockets create a temporary certificate authority and server certificate with `openssl` (see [test/certificates.js](test/certificates.js)), and are skipped if it is not available.
+
+## Contributing
+
+Contributions are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md). Please report security issues privately, as described in [SECURITY.md](SECURITY.md).
+Changes are listed in the [CHANGELOG](CHANGELOG.md).
+
+## License
+
+soil-core is available under the [MIT License](LICENSE.txt).
