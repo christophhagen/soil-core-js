@@ -47,7 +47,8 @@ export class SoilTimeoutError extends SoilError {}
 
 const AUTHENTICATION_FAILURES = {
     rejected: "The server rejected the credentials",
-    serverNotAuthenticated: "The server could not prove that it knows the shared key",
+    invalidCredentials: "The server failed to authenticate (wrong key, unknown identity, or invalid signature)",
+    rateLimited: "Too many authentication attempts",
     timedOut: "The authentication did not complete in time",
     connectionClosed: "The connection was closed during the authentication",
     invalidMessage: "The server sent a message that does not fit the authentication handshake",
@@ -59,9 +60,9 @@ const AUTHENTICATION_FAILURES = {
  * The authentication handshake failed.
  *
  * The `reason` matches the cases of `AuthenticationError` in soil-security-swift:
- * `rejected`, `serverNotAuthenticated`, `timedOut`, `connectionClosed` or `invalidMessage`,
+ * `rejected`, `invalidCredentials`, `rateLimited`, `timedOut`, `connectionClosed` or `invalidMessage`,
  * `insecureConnection` if a token would be sent unencrypted, and `authenticationRequired`
- * if the server rejected a client that is configured without authentication.
+ * if a server that requires authentication was contacted by a client that is configured without authentication.
  */
 export class SoilAuthenticationError extends SoilError {
 
@@ -79,6 +80,6 @@ export class SoilAuthenticationError extends SoilError {
 
     /** Indicate that the failure may be temporary, so that connecting again may succeed */
     get isTemporary() {
-        return this.reason === "timedOut" || this.reason === "connectionClosed" || this.reason === "invalidMessage";
+        return ["rateLimited", "timedOut", "connectionClosed", "invalidMessage"].includes(this.reason);
     }
 }

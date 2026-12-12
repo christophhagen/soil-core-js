@@ -13,7 +13,7 @@ export { BinaryEncoding, BinaryValueEncoding } from "./binary-encoding.js";
 export { WebSocketConnection, isSecure } from "./websocket-connection.js";
 export { LocalConnection } from "./local-connection.js";
 export { ByteRingBuffer, SyncByteLengthFraming, StreamConnection } from "./framing.js";
-export { AuthenticationHandshake, TokenAuthentication, ChallengeResponseAuthentication } from "./authentication.js";
+export { AuthenticationHandshake, TokenAuthentication, SharedKeyAuthentication, SignatureAuthentication, canonicalEncoding, } from "./authentication.js";
 export { RemoteComponent, RemoteStorage, RemoteObservable, RemoteObservableStorage, RemoteTransmitter, RemoteConnection, connect, } from "./remote.js";
 export { InMemoryStorage, ObservingStorage, SharedObservingStorage, SharedObservingStorageClient } from "./storage.js";
 export { HostedStorage, HostedObservable, HostedObservableStorage, DataMessageSplitter } from "./hosting.js";

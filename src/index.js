@@ -23,7 +23,9 @@ export { BinaryEncoding, BinaryValueEncoding } from "./binary-encoding.js";
 export { WebSocketConnection, isSecure } from "./websocket-connection.js";
 export { LocalConnection } from "./local-connection.js";
 export { ByteRingBuffer, SyncByteLengthFraming, StreamConnection } from "./framing.js";
-export { AuthenticationHandshake, TokenAuthentication, ChallengeResponseAuthentication } from "./authentication.js";
+export {
+    AuthenticationHandshake, TokenAuthentication, SharedKeyAuthentication, SignatureAuthentication, canonicalEncoding,
+} from "./authentication.js";
 
 // Components
 export {

@@ -22,9 +22,12 @@ export async function startServer(port, ...args) {
     const [line] = await once(createInterface({ input: process.stdout }), "line");
     return {
         url: line.split(" ").at(-1),
+        /** Stop the server, if it's still running */
         stop: async () => {
+            if (process.exitCode !== null || process.signalCode !== null) return;
+            const exited = once(process, "exit");
             process.kill();
-            await once(process, "exit");
+            await exited;
         },
     };
 }

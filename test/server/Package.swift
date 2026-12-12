@@ -11,6 +11,7 @@ let package = Package(
         .package(path: "../../../soil-websocket-swift"),
         .package(path: "../../../soil-security-swift"),
         .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.29.0"),
+        .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0"..<"6.0.0"),
     ],
     targets: [
         .executableTarget(
@@ -19,7 +20,9 @@ let package = Package(
                 .product(name: "Soil", package: "soil-core-swift"),
                 .product(name: "SoilWebsocket", package: "soil-websocket-swift"),
                 .product(name: "SoilAuthentication", package: "soil-security-swift"),
+                .product(name: "SoilSecurity", package: "soil-security-swift"),
                 .product(name: "NIOSSL", package: "swift-nio-ssl"),
+                .product(name: "Crypto", package: "swift-crypto"),
             ]
         ),
     ]

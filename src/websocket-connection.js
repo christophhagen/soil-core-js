@@ -1,7 +1,9 @@
-import { AuthenticationHandshake, isRejection } from "./authentication.js";
+import { ACCEPTED, AuthenticationHandshake, isHandshakeMessage, REJECTED } from "./authentication.js";
 import { getDefaultLogger } from "./log.js";
 import { SoilAuthenticationError, SoilConnectionError } from "./errors.js";
 import { JsonEncoding } from "./json-encoding.js";
+import { Message } from "./message.js";
+import { SampleTree } from "./sample-tree.js";
 
 /**
  * Handles events of a connection. All functions are optional.
@@ -20,9 +22,10 @@ import { JsonEncoding } from "./json-encoding.js";
  * Secure websockets are used for `wss://` URLs.
  *
  * With an `authentication` method, each connection is authenticated with a handshake
- * before it's reported as open, as expected by soil-security-swift.
- * Without one, a server that requires authentication rejects the client, which closes the connection
- * permanently with a `SoilAuthenticationError` with the reason `authenticationRequired`.
+ * before it's reported as open, as expected by soil-security-swift: The method is performed,
+ * and then both sides confirm the result with `type = "accepted"`.
+ * Without one, a client that receives a handshake message from the server (e.g. the `hello` of the shared key method)
+ * closes the connection permanently with a `SoilAuthenticationError` with the reason `authenticationRequired`.
  */
 export class WebSocketConnection {
 
@@ -44,6 +47,8 @@ export class WebSocketConnection {
     #hasReceived = false;
     /** Indicate if the connection should be established */
     #active = false;
+    /** @type {string|null} */
+    #remoteIdentity = null;
 
     /**
      * Create a connection, without connecting. Call `open()` after setting a receiver.
@@ -51,7 +56,7 @@ export class WebSocketConnection {
      * @param {Object} [options]
      * @param {{encode: Function, decode: Function}} [options.encoding] The message encoding (default: `JsonEncoding`)
      * @param {import("./authentication.js").AuthenticationMethod} [options.authentication]
-     *   Authenticate each connection, e.g. with `TokenAuthentication` or `ChallengeResponseAuthentication`
+     *   Authenticate each connection, e.g. with `TokenAuthentication`, `SharedKeyAuthentication` or `SignatureAuthentication`
      * @param {number} [options.authenticationTimeout] The maximum duration of the handshake, in seconds (default: 10)
      * @param {string|string[]} [options.protocols] The websocket subprotocols
      * @param {boolean} [options.reconnect] Reconnect automatically (default: `true`)
@@ -85,6 +90,14 @@ export class WebSocketConnection {
     /** Indicate that messages can be sent, which requires a successful authentication if configured */
     get isOpen() {
         return this.#isReady && this.#socket?.readyState === 1;
+    }
+
+    /**
+     * The identity of the server, as determined by the authentication method of the current connection.
+     * `null` if the method doesn't authenticate the server (e.g. `TokenAuthentication`), or the connection is not open.
+     */
+    get remoteIdentity() {
+        return this.#remoteIdentity;
     }
 
     /** The number of consecutive connection attempts that failed, reset when a connection is established */
@@ -187,8 +200,14 @@ export class WebSocketConnection {
         );
         this.#handshake = handshake;
         const steps = (async () => {
-            await authentication.authenticate(handshake);
-            await handshake.receive("accepted");
+            const identity = (await authentication.authenticate(handshake)) ?? null;
+            if (identity !== null && typeof identity !== "string") {
+                throw new TypeError("An authentication method must return the identity of the remote side as a string, or nothing");
+            }
+            // Both sides confirm the result, before sending other messages
+            await handshake.send({ type: ACCEPTED });
+            await handshake.receive(ACCEPTED);
+            return identity;
         })();
         steps.catch(() => {}); // Fails after a timeout as well
         let timer;
@@ -199,8 +218,9 @@ export class WebSocketConnection {
                 reject(error);
             }, authenticationTimeout * 1000);
         });
+        let identity;
         try {
-            await Promise.race([steps, timeout]);
+            identity = await Promise.race([steps, timeout]);
         } catch (error) {
             // The connection may have been closed in the meantime, which is handled separately
             if (socket === this.#socket) this.#authenticationFailed(socket, error);
@@ -216,6 +236,7 @@ export class WebSocketConnection {
             return;
         }
         const received = handshake.complete();
+        this.#remoteIdentity = identity;
         this.#didOpen();
         for (const message of received) {
             // A receiver may close the connection
@@ -225,6 +246,14 @@ export class WebSocketConnection {
     }
 
     #authenticationFailed(socket, error) {
+        // Notify the server if it failed to authenticate, otherwise only close the connection
+        if (error instanceof SoilAuthenticationError && (error.reason === "invalidCredentials" || error.reason === "rateLimited")) {
+            try {
+                socket.send(this.#options.encoding.encode(rejection));
+            } catch {
+                // Already closed
+            }
+        }
         this.#handshake?.finish(error);
         if (error instanceof SoilAuthenticationError && error.isTemporary) {
             this.#socket = null; // Ignore all further events
@@ -245,13 +274,13 @@ export class WebSocketConnection {
             return;
         }
         if (this.#handshake) {
-            this.#handshake.push(message);
+            this.#handshake.push(message, data.byteLength ?? data.length ?? 0);
             return;
         }
         const isFirst = !this.#hasReceived;
         this.#hasReceived = true;
-        if (isFirst && !this.#options.authentication && isRejection(message)) {
-            // The server requires authentication. Connecting again without it would be rejected again.
+        if (isFirst && !this.#options.authentication && isHandshakeMessage(message)) {
+            // The server requires authentication. Connecting again without it would fail again.
             this.#stop(new SoilAuthenticationError("authenticationRequired"));
             return;
         }
@@ -301,12 +330,16 @@ export class WebSocketConnection {
     /** Forget the current socket, and ignore all its further events */
     #reset() {
         this.#socket = null;
+        this.#remoteIdentity = null;
         this.#isReady = false;
         this.#wasOpen = false;
         this.#handshake?.finish(new SoilAuthenticationError("connectionClosed"));
         this.#handshake = null;
     }
 }
+
+/** The message of a side which rejects the remote side */
+const rejection = new Message({ data: new SampleTree([], new Map([["type", SampleTree.value(REJECTED)]])) });
 
 /**
  * Indicate that a websocket URL is encrypted, or connects to the local machine.

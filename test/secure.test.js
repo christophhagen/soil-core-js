@@ -5,8 +5,19 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
 import tls from "node:tls";
-import { ChallengeResponseAuthentication, connect, SoilConnectionError, TokenAuthentication } from "../src/index.js";
-import { skipWithoutServer, startServer } from "./swift-server.js";
+import { generateKeyPairSync } from "node:crypto";
+import { connect, SharedKeyAuthentication, SignatureAuthentication, SoilConnectionError, TokenAuthentication } from "../src/index.js";
+import { skipWithoutServer, startServer as start } from "./swift-server.js";
+
+/** The started servers, which are stopped at the end, also if a test fails */
+const servers = [];
+after(() => Promise.all(servers.map((server) => server.stop())));
+
+async function startServer(...args) {
+    const server = await start(...args);
+    servers.push(server);
+    return server;
+}
 
 /** The test certificate authority, which issued the certificate of the server (for `localhost` and `127.0.0.1`) */
 const authority = readFileSync(new URL("certificates/ca.pem", import.meta.url), "utf8");
@@ -14,6 +25,18 @@ const authority = readFileSync(new URL("certificates/ca.pem", import.meta.url), 
 const skip = skipWithoutServer || (tls.setDefaultCACertificates ? false : "Requires tls.setDefaultCACertificates (Node.js 22.19 or later)");
 
 const KEY = Uint8Array.from({ length: 32 }, (_, index) => index * 3);
+/** An Ed25519 key pair, as the Web Crypto keys of JavaScript, and the raw keys for the server (base64) */
+async function ed25519() {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const raw = (key, type) => Buffer.from(key.export({ format: "jwk" })[type], "base64url").toString("base64");
+    return {
+        privateKey: await crypto.subtle.importKey("pkcs8", privateKey.export({ format: "der", type: "pkcs8" }), "Ed25519", false, ["sign"]),
+        publicKey: await crypto.subtle.importKey("spki", publicKey.export({ format: "der", type: "spki" }), "Ed25519", false, ["verify"]),
+        rawPrivate: raw(privateKey, "d"),
+        rawPublic: raw(publicKey, "x"),
+    };
+}
+
 const options = { minReconnectDelay: 0.05, maxReconnectDelay: 0.1, requestTimeout: 5 };
 
 /** Write and read a value */
@@ -66,39 +89,90 @@ describe("Authentication", { skip }, () => {
             assert.equal(storage.status, "closed");
         });
 
+        test("Clients without authentication are closed by the server", async () => {
+            // The server waits for the token, so it can't be distinguished from other failures
+            const storage = connect(server.url, { ...options, reconnect: false });
+            await assert.rejects(storage.currentValue(["a"]), SoilConnectionError);
+        });
+    });
+
+    describe("Shared key", () => {
+        let server;
+        const key = Buffer.from(KEY).toString("base64");
+        before(async () => { server = await startServer(0, "--tls", "--key", `sensor:${key}`); });
+        after(() => server.stop());
+
+        const method = (options = {}) => new SharedKeyAuthentication({ identity: "sensor", key: KEY, remoteIdentity: "server", ...options });
+
+        test("Valid key", async () => {
+            const storage = connect(server.url, { ...options, authentication: method() });
+            await roundTrip(storage);
+            storage.close();
+        });
+
+        test("Wrong key, unknown identity, or wrong server identity", async () => {
+            for (const change of [{ key: KEY.map((byte) => byte + 1) }, { identity: "other" }, { remoteIdentity: "other" }]) {
+                const storage = connect(server.url, { ...options, authentication: method(change) });
+                // The proof of the server is checked first, so the client rejects the server
+                await assert.rejects(storage.currentValue(["a"]), { reason: "invalidCredentials" });
+                assert.equal(storage.status, "closed");
+            }
+        });
+
         test("Unauthenticated clients are told that authentication is required", async () => {
             const storage = connect(server.url, { ...options, requestTimeout: 2 });
             await assert.rejects(storage.currentValue(["a"]), { name: "SoilAuthenticationError", reason: "authenticationRequired" });
             assert.equal(storage.status, "closed");
             assert.equal(storage.error.reason, "authenticationRequired");
         });
+
+        test("Methods that don't match", async () => {
+            const storage = connect(server.url, { ...options, reconnect: false, authentication: new TokenAuthentication("secret") });
+            await assert.rejects(storage.currentValue(["a"]), { reason: "invalidMessage" });
+        });
     });
 
-    describe("Challenge-response", () => {
-        let server;
-        before(async () => { server = await startServer(0, "--tls", "--key", `sensor:${Buffer.from(KEY).toString("base64")}`); });
-        after(() => server.stop());
+    describe("Signature", () => {
 
-        test("Valid key", async () => {
-            const storage = connect(server.url, { ...options, authentication: new ChallengeResponseAuthentication(KEY, { identity: "sensor" }) });
+        test("Only the client is authenticated", async () => {
+            const client = await ed25519();
+            const server = await startServer(0, "--tls", "--signature", `sensor:${client.rawPublic}`);
+            const storage = connect(server.url, {
+                ...options, authentication: new SignatureAuthentication({ identity: "sensor", key: client.privateKey }),
+            });
             await roundTrip(storage);
             storage.close();
+
+            const other = await ed25519();
+            const rejected = connect(server.url, {
+                ...options, authentication: new SignatureAuthentication({ identity: "sensor", key: other.privateKey }),
+            });
+            await assert.rejects(rejected.currentValue(["a"]), { reason: "rejected" });
+            await server.stop();
         });
 
-        test("Wrong key, or unknown identity", async () => {
-            for (const [key, identity] of [[KEY.map((byte) => byte + 1), "sensor"], [KEY, "other"]]) {
-                const storage = connect(server.url, { ...options, authentication: new ChallengeResponseAuthentication(key, { identity }) });
-                // The server can't prove the key, so the client stops before sending its proof
-                await assert.rejects(storage.currentValue(["a"]), { reason: "serverNotAuthenticated" });
-                assert.equal(storage.status, "closed");
-            }
+        test("Mutual authentication", async () => {
+            const [client, serverKey] = [await ed25519(), await ed25519()];
+            const server = await startServer(0, "--tls", "--signature", `sensor:${client.rawPublic}`, "--server-key", serverKey.rawPrivate);
+            const method = (remoteKey) => new SignatureAuthentication({
+                identity: "sensor", key: client.privateKey, remoteKeys: (identity) => identity === "server" ? remoteKey : null,
+            });
+            const storage = connect(server.url, { ...options, authentication: method(serverKey.publicKey) });
+            await roundTrip(storage);
+            storage.close();
+
+            // A server with a different key is rejected
+            const impostor = connect(server.url, { ...options, authentication: method((await ed25519()).publicKey) });
+            await assert.rejects(impostor.currentValue(["a"]), { reason: "invalidCredentials" });
+            await server.stop();
         });
     });
 
     test("Unencrypted connections to the local machine", async () => {
         const server = await startServer(0, "--key", `:${Buffer.from(KEY).toString("base64")}`);
         assert.match(server.url, /^ws:\/\/127\.0\.0\.1/);
-        const storage = connect(server.url, { ...options, authentication: new ChallengeResponseAuthentication(KEY) });
+        const authentication = new SharedKeyAuthentication({ identity: "", key: KEY, remoteIdentity: "server" });
+        const storage = connect(server.url, { ...options, authentication });
         await roundTrip(storage);
         storage.close();
         await server.stop();

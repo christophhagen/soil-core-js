@@ -206,11 +206,11 @@ Other options of the connection (e.g. client certificates) require a different i
 
 ## Authentication
 
-Browsers can't set HTTP headers for websockets, so connections are authenticated with a handshake of SOIL messages at the start of the connection, as implemented by `SoilAuthentication` of [soil-security-swift](https://github.com/DLR-RB/soil-security-swift).
-The handshake is performed each time the connection is established, before any other messages are sent.
+Browsers can't set HTTP headers for websockets, so connections are authenticated with a handshake of SOIL messages at the start of the connection, as specified by `SoilAuthentication` of [soil-security-swift](https://github.com/DLR-RB/soil-security-swift) (`docs/Authentication.md`).
+The handshake is performed each time the connection is established: The method exchanges its messages, and then both sides confirm the result (`type = "accepted"`) before any other messages are sent.
 
 ```js
-import { connect, ChallengeResponseAuthentication, TokenAuthentication } from "./src/index.js";
+import { connect, SharedKeyAuthentication, SignatureAuthentication, TokenAuthentication } from "./src/index.js";
 
 // The client sends a token, which the server checks
 const storage = connect("wss://example.com/soil", { authentication: new TokenAuthentication("secret") });
@@ -218,22 +218,35 @@ const storage = connect("wss://example.com/soil", { authentication: new TokenAut
 // Client and server prove that they know a shared key (HMAC-SHA256), without sending it
 const key = Uint8Array.from(atob("<base64 key>"), (character) => character.charCodeAt(0));
 const other = connect("wss://example.com/soil", {
-    authentication: new ChallengeResponseAuthentication(key, { identity: "sensor" }),
+    authentication: new SharedKeyAuthentication({ identity: "sensor", key, remoteIdentity: "server" }),
+});
+
+// The client signs with its private key, and verifies the signature of the server (Web Crypto keys)
+const signed = connect("wss://example.com/soil", {
+    authentication: new SignatureAuthentication({
+        identity: "sensor", key: privateKey, remoteKeys: (identity) => identity === "server" ? serverPublicKey : null,
+    }),
 });
 ```
 
 | Client | Server (Swift) |
 | --- | --- |
 | `TokenAuthentication(token, { allowInsecure })` | `TokenVerification(token:identity:)`, `TokenVerification(validate:)` |
-| `ChallengeResponseAuthentication(key, { identity })` | `ChallengeResponseVerification(key:)`, `ChallengeResponseVerification(keys:)` |
+| `SharedKeyAuthentication({ identity, key, remoteIdentity })`, `SharedKeyAuthentication({ identity, keys })` | `SharedKeyAuthentication(identity:keys:)`, `SharedKeyAuthentication(identity:key:remoteIdentity:)` |
+| `SignatureAuthentication({ identity, key, remoteKeys })` | `SignatureAuthentication(identity:key:remoteKeys:)`, `SignatureAuthentication(remoteKeys:)` |
+
+`SignatureAuthentication` uses `CryptoKey`s: Ed25519, ECDSA P-256 (SHA-256) or HMAC-SHA256, matching `Curve25519.Signing`, `P256.Signing` and `HMACKey` in Swift.
+It can prove the identity of the client (`identity` and `key`), verify the server (`remoteKeys`), or both, as long as the server is configured to match.
+Methods that authenticate the server report its identity as `remoteIdentity` of the `WebSocketConnection`.
 
 If the authentication fails, the connection is closed and all operations fail with a `SoilAuthenticationError`.
 Its `reason` is one of the cases of `AuthenticationError` in soil-security-swift:
 
 | `reason` | Description | Connects again |
 | --- | --- | --- |
-| `rejected` | The server rejected the credentials | No |
-| `serverNotAuthenticated` | The server couldn't prove that it knows the key (wrong key or unknown identity) | No |
+| `rejected` | The server rejected the credentials (or the client is rate limited) | No |
+| `invalidCredentials` | The server failed to authenticate (wrong key, unknown identity, or invalid signature). The client sends `type = "rejected"` | No |
+| `rateLimited` | Too many attempts (only reported by custom methods) | Yes |
 | `insecureConnection` | A token would be sent unencrypted | No |
 | `timedOut` | The handshake didn't complete within `authenticationTimeout` | Yes |
 | `connectionClosed` | The connection was closed during the handshake | Yes |
@@ -242,16 +255,19 @@ Its `reason` is one of the cases of `AuthenticationError` in soil-security-swift
 
 Errors that cause the client to connect again are reported through `onStatus()` with the status `connecting`.
 
-A server that requires authentication rejects clients without a handshake (`type = "rejected"`) and closes the connection.
-A client without `authentication` recognizes this rejection if it's the first message after connecting, and closes with the reason `authenticationRequired`, instead of connecting again.
+A client without `authentication` recognizes a server that starts the handshake (e.g. with the `hello` of the shared key and signature methods)
+if it's the first message after connecting, and closes with the reason `authenticationRequired`, instead of connecting again.
+A server that waits for a token only closes the connection, which the client can't distinguish from other connection failures.
 
 - The token is sent as is, so `TokenAuthentication` only sends it over `wss://`, or to the local machine (`localhost`, `127.0.0.1`, `[::1]`). Use `{ allowInsecure: true }` to send it anyway.
 - The handshake only authenticates the start of the connection. Use `wss://` to also protect the connection afterwards.
-- `ChallengeResponseAuthentication` requires the Web Crypto API, which browsers only provide in secure contexts (`https://` pages, or `localhost`).
-- The key is a binary key (`Uint8Array` or `ArrayBuffer`) with at least 32 random bytes. It's imported as a non-extractable `CryptoKey`.
+  The frame encryption of `SoilEncryption` (and its channel binding) is not implemented, so the Swift server must accept TLS (or local) connections without it.
+- `SharedKeyAuthentication` and `SignatureAuthentication` require the Web Crypto API, which browsers only provide in secure contexts (`https://` pages, or `localhost`). Ed25519 keys require a recent browser.
+- Shared keys are binary (`Uint8Array` or `ArrayBuffer`) with at least 32 random bytes. They're imported as non-extractable `CryptoKey`s.
 
-Other methods can be provided as an object with an `async authenticate(handshake)` function.
-It exchanges messages with `await handshake.send({ type: "...", ... })` and `await handshake.receive("expectedType")`, and the connection then waits for `type = "accepted"` from the server.
+Other methods can be provided as an object with an `async authenticate(handshake)` function, which returns the identity of the server (or nothing).
+It exchanges messages with `await handshake.send({ type: "...", ... })` and `await handshake.receive("expectedType")`, and computes proofs over `handshake.proofData(label, ...values)` (the canonical encoding of soil-security-swift, also available as `canonicalEncoding(value)`).
+Throw a `SoilAuthenticationError` with the reason `invalidCredentials` to reject the server. The connection then confirms the result with the server.
 
 ## Components
 
@@ -370,10 +386,11 @@ for await connection in server.connections {
 }
 ```
 
-To authenticate clients, use `acceptAuthentication` instead of `apply(encoding:)`:
+To authenticate clients, use `authenticate(using:encoding:)` of `SoilAuthentication` instead of `apply(encoding:)`:
 
 ```swift
-let messages = try await connection.acceptAuthentication(using: TokenVerification(token: "secret"), encoding: JsonMessageEncoding())
+let messages = try await connection.authenticate(using: TokenVerification(token: "secret", identity: "client"), encoding: JsonMessageEncoding())
+print(messages.remoteIdentity)  // The identity of the client
 ```
 
 For secure websockets, pass a `tlsConfiguration` to `WebSocketServer`, see [soil-websocket-swift](https://github.com/christophhagen/soil-websocket-swift#secure-websockets).

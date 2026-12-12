@@ -1,15 +1,20 @@
+import Crypto
 import Foundation
 import NIOSSL
 import Soil
 import SoilAuthentication
+import SoilSecurity
 import SoilWebsocket
 
 // Usage: SoilTestServer [port] [--demo] [--text] [--tls] [--token <token>] [--key <identity>:<base64 key>]
+//                       [--signature <identity>:<base64 public key>] [--server-key <base64 private key>]
 // --demo: Continuously write simulated data below `/demo`
 // --text: Send text instead of binary websocket messages
 // --tls: Use secure websockets (`wss://`) with the test certificates in `test/certificates`
 // --token: Require token authentication
-// --key: Require challenge-response authentication, with a single client identity and key
+// --key: Require shared key authentication, with a single client identity and key. The server has the identity `server`.
+// --signature: Require signature authentication, with a single client identity and Ed25519 public key (32 bytes)
+// --server-key: Prove the identity `server` with an Ed25519 private key (32 bytes) in the signature authentication
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 let port = arguments.first.flatMap(Int.init) ?? 8080
@@ -20,11 +25,28 @@ func option(_ name: String) -> String? {
     arguments.firstIndex(of: name).flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
 }
 
+/// An option with an identity and base64 data, e.g. `--key <identity>:<base64 key>`
+func identityOption(_ name: String) -> (identity: String, data: Data)? {
+    guard let value = option(name), let separator = value.lastIndex(of: ":"),
+          let data = Data(base64Encoded: String(value[value.index(after: separator)...])) else {
+        return nil
+    }
+    return (String(value[..<separator]), data)
+}
+
+/// The identity of the server in the shared key and signature authentication
+let serverIdentity = "server"
+
 let authentication: Authentication = if let token = option("--token") {
     .token(token)
-} else if let key = option("--key"), let separator = key.lastIndex(of: ":"),
-          let data = Data(base64Encoded: String(key[key.index(after: separator)...])) {
-    .key(identity: String(key[..<separator]), key: data)
+} else if let (identity, key) = identityOption("--key") {
+    .key(identity: identity, key: key)
+} else if let (identity, key) = identityOption("--signature") {
+    .signature(
+        identity: identity,
+        key: try Curve25519.Signing.PublicKey(rawRepresentation: key),
+        serverKey: try option("--server-key").flatMap { Data(base64Encoded: $0) }.map(Curve25519.Signing.PrivateKey.init(rawRepresentation:))
+    )
 } else {
     .none
 }
@@ -33,17 +55,27 @@ enum Authentication {
     case none
     case token(String)
     case key(identity: String, key: Data)
+    case signature(identity: String, key: Curve25519.Signing.PublicKey, serverKey: Curve25519.Signing.PrivateKey?)
 
     /// Apply the encoding to a connection, after authenticating the client
     func accept(_ connection: WebSocketConnection) async throws -> any MessageConnection {
+        let encoding = JsonMessageEncoding()
         switch self {
         case .none:
-            return await connection.apply(encoding: JsonMessageEncoding())
+            return await connection.apply(encoding: encoding)
         case .token(let token):
-            return try await connection.acceptAuthentication(using: TokenVerification(token: token), encoding: JsonMessageEncoding())
+            return try await connection.authenticate(using: TokenVerification(token: token, identity: "client"), encoding: encoding)
         case .key(let identity, let key):
-            let verification = ChallengeResponseVerification(keys: { $0 == identity ? key : nil })
-            return try await connection.acceptAuthentication(using: verification, encoding: JsonMessageEncoding())
+            let method = SharedKeyAuthentication(identity: serverIdentity, key: key, remoteIdentity: identity)
+            return try await connection.authenticate(using: method, encoding: encoding)
+        case .signature(let identity, let key, let serverKey):
+            let remoteKeys: SignatureAuthentication.KeyLookup = { $0 == identity ? key : nil }
+            let method = if let serverKey {
+                SignatureAuthentication(identity: serverIdentity, key: serverKey, remoteKeys: remoteKeys)
+            } else {
+                SignatureAuthentication(remoteKeys: remoteKeys)
+            }
+            return try await connection.authenticate(using: method, encoding: encoding)
         }
     }
 }
@@ -108,22 +140,87 @@ do {
 print("Listening on \(isSecure ? "wss" : "ws")://127.0.0.1:\(server.port ?? 0)/soil")
 fflush(nil)  // Flushes all streams; `stdout` is a mutable global on Linux (Glibc), rejected by Swift 6
 
+/**
+ Holds the received messages until released.
+
+ `HostedObservableStorage` sets the receiver of the connection three times while it is created
+ (its `HostedObservable`, its `HostedStorage`, and itself). `AuthenticatedConnection` forwards the messages held after the handshake
+ to the first receiver, so messages that the client sends right after the handshake would reach the `HostedObservable`, which drops data and requests.
+ */
+final class HeldMessageConnection: MessageConnection, MessageReceiver, @unchecked Sendable {
+
+    private let connection: any MessageConnection
+
+    private let relay = HeldRelay<Message>()
+
+    private let lock = NSLock()
+
+    private weak var receiver: (any MessageReceiver)?
+
+    init(wrapping connection: any MessageConnection) async {
+        self.connection = connection
+        await connection.setReceiver(self).wait()
+    }
+
+    /// Forward the held and all further messages to the current receiver
+    func release() async {
+        await relay.release { [weak self] message in
+            self?.currentReceiver?.accept(message: message) ?? CompletedRequest()
+        }.wait()
+    }
+
+    private var currentReceiver: (any MessageReceiver)? {
+        lock.withLock { receiver }
+    }
+
+    func accept(message: Message) -> any Request {
+        relay.push(message) ?? CompletedRequest()
+    }
+
+    func send(message: Message) -> any Request {
+        connection.send(message: message)
+    }
+
+    func setReceiver(_ receiver: (any MessageReceiver)?) -> any Request {
+        lock.withLock { self.receiver = receiver }
+        return CompletedRequest()
+    }
+
+    func getReceiver() async -> (any MessageReceiver)? {
+        currentReceiver
+    }
+
+    func isOpen() async -> Bool {
+        await connection.isOpen()
+    }
+
+    func close() -> any Request {
+        connection.close()
+    }
+
+    func onClose(perform block: @escaping @Sendable () -> Void) async {
+        await connection.onClose(perform: block)
+    }
+}
+
 /// Host the storage for a client, until the connection closes
 func handle(_ connection: WebSocketConnection) async {
     // The connection is closed if the authentication fails
-    guard let messages = try? await authentication.accept(connection) else {
+    guard let authenticated = try? await authentication.accept(connection) else {
         return
     }
+    let messages = await HeldMessageConnection(wrapping: authenticated)
     // Removed from the shared storage when deallocated
     let client = await shared.makeClient()
     let hosted = await HostedObservableStorage(host: client, through: messages)
+    await messages.release()
     // Keep the hosted storage alive until the connection closes
     await withCheckedContinuation { continuation in
         Task {
             await connection.onClose { continuation.resume() }
         }
     }
-    withExtendedLifetime(hosted) { }
+    withExtendedLifetime((hosted, messages, authenticated)) { }
 }
 
 await withTaskGroup(of: Void.self) { group in

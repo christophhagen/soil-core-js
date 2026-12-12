@@ -30,9 +30,10 @@ export type ConnectionReceiver = {
  * Secure websockets are used for `wss://` URLs.
  *
  * With an `authentication` method, each connection is authenticated with a handshake
- * before it's reported as open, as expected by soil-security-swift.
- * Without one, a server that requires authentication rejects the client, which closes the connection
- * permanently with a `SoilAuthenticationError` with the reason `authenticationRequired`.
+ * before it's reported as open, as expected by soil-security-swift: The method is performed,
+ * and then both sides confirm the result with `type = "accepted"`.
+ * Without one, a client that receives a handshake message from the server (e.g. the `hello` of the shared key method)
+ * closes the connection permanently with a `SoilAuthenticationError` with the reason `authenticationRequired`.
  */
 export declare class WebSocketConnection {
     #private;
@@ -42,7 +43,7 @@ export declare class WebSocketConnection {
      * @param {Object} [options]
      * @param {{encode: Function, decode: Function}} [options.encoding] The message encoding (default: `JsonEncoding`)
      * @param {import("./authentication.js").AuthenticationMethod} [options.authentication]
-     *   Authenticate each connection, e.g. with `TokenAuthentication` or `ChallengeResponseAuthentication`
+     *   Authenticate each connection, e.g. with `TokenAuthentication`, `SharedKeyAuthentication` or `SignatureAuthentication`
      * @param {number} [options.authenticationTimeout] The maximum duration of the handshake, in seconds (default: 10)
      * @param {string|string[]} [options.protocols] The websocket subprotocols
      * @param {boolean} [options.reconnect] Reconnect automatically (default: `true`)
@@ -67,6 +68,11 @@ export declare class WebSocketConnection {
     });
     /** Indicate that messages can be sent, which requires a successful authentication if configured */
     get isOpen(): boolean;
+    /**
+     * The identity of the server, as determined by the authentication method of the current connection.
+     * `null` if the method doesn't authenticate the server (e.g. `TokenAuthentication`), or the connection is not open.
+     */
+    get remoteIdentity(): string;
     /** The number of consecutive connection attempts that failed, reset when a connection is established */
     get failedAttempts(): number;
     /**

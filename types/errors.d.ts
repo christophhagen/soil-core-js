@@ -41,9 +41,9 @@ export declare class SoilTimeoutError extends SoilError {
  * The authentication handshake failed.
  *
  * The `reason` matches the cases of `AuthenticationError` in soil-security-swift:
- * `rejected`, `serverNotAuthenticated`, `timedOut`, `connectionClosed` or `invalidMessage`,
+ * `rejected`, `invalidCredentials`, `rateLimited`, `timedOut`, `connectionClosed` or `invalidMessage`,
  * `insecureConnection` if a token would be sent unencrypted, and `authenticationRequired`
- * if the server rejected a client that is configured without authentication.
+ * if a server that requires authentication was contacted by a client that is configured without authentication.
  */
 export declare class SoilAuthenticationError extends SoilError {
     /** @type {string} */
