@@ -1,5 +1,5 @@
 {
-  "originHash" : "07f2429ab4927beaf197f37df0cd73e4c3b38b9d4a5fd3d1137c93837caf1964",
+  "originHash" : "59c8387e5c3cb5887bf54c9a2ae79c2e868db2ed0fc3ae3bcb73dca90b5b3e51",
   "pins" : [
     {
       "identity" : "soil-core-swift",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/christophhagen/soil-security-swift.git",
       "state" : {
-        "branch" : "main",
-        "revision" : "21ee21329e16ef2a169427384b7f59e32c8fc9bf"
+        "revision" : "34e86534c03bb3265bbb2cbc234c1aca8e55ff8a",
+        "version" : "1.0.0"
       }
     },
     {

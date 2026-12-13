@@ -9,7 +9,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/DLR-RB/soil-core-swift.git", from: "1.0.0"),
         .package(url: "https://github.com/christophhagen/soil-websocket-swift.git", from: "1.0.1"),
-        .package(url: "https://github.com/christophhagen/soil-security-swift.git", branch: "main"),  // No releases yet
+        .package(url: "https://github.com/christophhagen/soil-security-swift.git", from: "1.0.0"),
         .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.29.0"),
         .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0"..<"6.0.0"),
     ],

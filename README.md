@@ -262,6 +262,7 @@ const signed = connect("wss://example.com/soil", {
 | `SignatureAuthentication({ identity, key, remoteKeys })` | `SignatureAuthentication(identity:key:remoteKeys:)`, `SignatureAuthentication(remoteKeys:)` |
 
 `SignatureAuthentication` uses `CryptoKey`s: Ed25519, ECDSA P-256 (SHA-256) or HMAC-SHA256, matching `Curve25519.Signing`, `P256.Signing` and `HMACKey` in Swift.
+P-256 is deprecated in soil-security-swift, and only supported for existing deployments: Use Ed25519 for new ones.
 It can prove the identity of the client (`identity` and `key`), verify the server (`remoteKeys`), or both, as long as the server is configured to match.
 Methods that authenticate the server report its identity as `remoteIdentity` of the `WebSocketConnection`.
 
@@ -287,7 +288,8 @@ A server that waits for a token only closes the connection, which the client can
 
 - The token is sent as is, so `TokenAuthentication` only sends it over `wss://`, or to the local machine (`localhost`, `127.0.0.1`, `[::1]`). Use `{ allowInsecure: true }` to send it anyway.
 - The handshake only authenticates the start of the connection. Use `wss://` to also protect the connection afterwards.
-  The frame encryption of `SoilEncryption` (and its channel binding) is not implemented, so the Swift server must accept TLS (or local) connections without it.
+  The frame encryption of `SoilEncryption` (with its channel binding and authenticated close) is not implemented, so the Swift server must accept TLS (or local) connections without it.
+  TLS detects truncated connections itself (with `close_notify`).
 - `SharedKeyAuthentication` and `SignatureAuthentication` require the Web Crypto API, which browsers only provide in secure contexts (`https://` pages, or `localhost`). Ed25519 keys require a recent browser.
 - Shared keys are binary (`Uint8Array` or `ArrayBuffer`) with at least 32 random bytes. They're imported as non-extractable `CryptoKey`s.
 

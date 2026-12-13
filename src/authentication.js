@@ -584,6 +584,7 @@ function unknownIdentityKey() {
  * 3. Both sides confirm the result (`accepted`, or `rejected` and the connection is closed).
  *
  * Keys are `CryptoKey`s of the Web Crypto API: Ed25519, ECDSA with the curve P-256 (and SHA-256), or HMAC with SHA-256.
+ * P-256 is deprecated, and only supported for existing deployments: use Ed25519 for new ones.
  * Fails with `invalidCredentials` if the remote side has an unknown identity, or its signature is invalid,
  * which is reported to it with `type = "rejected"`.
  * Requires the Web Crypto API, which browsers only provide in secure contexts (`https://` or `localhost`).
