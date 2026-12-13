@@ -87,7 +87,7 @@ export class RemoteComponent {
      * @param {MessageConnection} connection The connection, which should not be opened yet.
      *   It reports errors (e.g. of the authentication) as the second argument of `didClose`.
      * @param {Object} [options]
-     * @param {number} [options.requestTimeout] The number of seconds to wait for each operation, including the time to connect (default: 30).
+     * @param {number|null} [options.requestTimeout] The number of seconds to wait for each operation, including the time to connect (default: 30, `null`: no limit).
      *   Requests deliver the data received so far once the time is up, other operations fail if they could not be sent.
      * @param {import("./log.js").Logger} [options.logger] The logger for errors in callbacks and receivers (default: the default logger)
      */
@@ -223,14 +223,19 @@ export class RemoteComponent {
     /** The connection was closed permanently */
     [didStop]() {}
 
-    /** Send a subscription message, which is restored after reconnecting if it can't be sent */
+    /**
+     * Send a subscription message, which is restored after reconnecting if it can't be sent.
+     * @returns {boolean} `true` if the message was passed to the connection
+     */
     [sendRule](message) {
-        if (!this.#isOpen) return;
+        if (!this.#isOpen) return false;
         try {
             const result = this.connection.send(message);
             result?.catch?.(() => {});
+            return true;
         } catch (error) {
             if (!(error instanceof SoilConnectionError)) throw error;
+            return false;
         }
     }
 
@@ -245,6 +250,11 @@ export class RemoteComponent {
      */
     [perform](createMessage, { timeout = this.#requestTimeout } = {}) {
         return new Promise((resolve, reject) => {
+            // `null` means no timeout, as for unlimited depths and limits
+            timeout ??= Infinity;
+            if (typeof timeout !== "number" || !(timeout >= 0)) {
+                throw new TypeError("A timeout must be a non-negative number of seconds, or null for no timeout");
+            }
             if (this.#status === "closed") throw this.closedError();
             this.#lastRequestId += 1;
             const id = this.#lastRequestId;
@@ -306,9 +316,9 @@ export class RemoteComponent {
 /**
  * The functions of `RemoteStorage`.
  * @typedef {import("./components.js").StorageFunctions & {
- *   tree(path: import("./path.js").Path, options?: import("./components.js").RequestOptions & {timeout?: number}): Promise<SampleTree>,
- *   accept(tree: SampleTree, path?: import("./path.js").Path, options?: {timeout?: number}): Promise<void>,
- *   delete(path: import("./path.js").Path, options?: import("./components.js").RequestOptions & {timeout?: number}): Promise<void>,
+ *   tree(path: import("./path.js").Path, options?: import("./components.js").RequestOptions & {timeout?: number|null}): Promise<SampleTree>,
+ *   accept(tree: SampleTree, path?: import("./path.js").Path, options?: {timeout?: number|null}): Promise<void>,
+ *   delete(path: import("./path.js").Path, options?: import("./components.js").RequestOptions & {timeout?: number|null}): Promise<void>,
  * }} RemoteStorageFunctions
  */
 
@@ -360,7 +370,7 @@ function withRemoteStorage(Base) {
          * @param {import("./time.js").Timestamp} [options.to] The end of the interval (inclusive, default: end of time)
          * @param {number|null} [options.depth] The number of levels below the path to include (default: all)
          * @param {number} [options.limit] The maximum number of samples for each node
-         * @param {number} [options.timeout] The number of seconds to wait for the response
+         * @param {number|null} [options.timeout] The number of seconds to wait for the response
          * @returns {Promise<SampleTree>}
          * @throws {SoilTimeoutError} if the request could not be sent in time
          * @throws {SoilConnectionError} if the connection was closed
@@ -379,7 +389,7 @@ function withRemoteStorage(Base) {
          * @param {SampleTree} tree
          * @param {import("./path.js").Path} [path]
          * @param {Object} [options]
-         * @param {number} [options.timeout] The number of seconds to wait until the data is sent, including the time to connect
+         * @param {number|null} [options.timeout] The number of seconds to wait until the data is sent, including the time to connect
          * @returns {Promise<void>}
          * @throws {SoilTimeoutError} if the data could not be sent in time
          * @throws {SoilConnectionError} if the connection was closed
@@ -429,6 +439,13 @@ function withRemoteObservable(Base) {
 
         /** The subscriptions of `observe()`, with their path as the key. @type {Map<string, Subscription>} */
         #subscriptions = new Map();
+
+        /**
+         * Indicate that rules were deleted while the connection was interrupted.
+         * Restoring only sends the remaining rules, so the remote may still have the deleted ones,
+         * if it keeps its state while the connection is interrupted (e.g. a `LocalConnection` or a stream).
+         */
+        #hasUnsentDeletions = false;
 
         /**
          * @param {MessageConnection} connection
@@ -484,7 +501,7 @@ function withRemoteObservable(Base) {
         async deleteRules(path, depth = null) {
             [path, depth] = checkRule(path, depth);
             this.#rules.deleteRules(path, depth);
-            this[sendRule](Message.deleteRules(path, depth));
+            if (!this[sendRule](Message.deleteRules(path, depth))) this.#hasUnsentDeletions = true;
         }
 
         /**
@@ -519,6 +536,8 @@ function withRemoteObservable(Base) {
 
         [restore]() {
             super[restore]();
+            // Remove all rules at the remote first, so that deleted rules don't remain
+            if (this.#hasUnsentDeletions && this[sendRule](Message.deleteRules([], null))) this.#hasUnsentDeletions = false;
             for (const { type, path, depth } of this.#rules.rules()) {
                 this[sendRule](type === "include" ? Message.include(path, depth) : Message.exclude(path, depth));
             }
@@ -800,7 +819,7 @@ export class RemoteObservable extends withRemoteObservable(RemoteComponent) {
     /**
      * @param {MessageConnection} connection The connection, which should not be opened yet
      * @param {Object} [options]
-     * @param {number} [options.requestTimeout] See `RemoteComponent`
+     * @param {number|null} [options.requestTimeout] See `RemoteComponent`
      * @param {import("./log.js").Logger} [options.logger] See `RemoteComponent`
      * @param {number} [options.unsubscribeDelay] The number of seconds to keep a subscription of `observe()` without observers (default: 1)
      */
@@ -820,7 +839,7 @@ export class RemoteObservableStorage extends withWatching(withRemoteObservable(w
     /**
      * @param {MessageConnection} connection The connection, which should not be opened yet
      * @param {Object} [options]
-     * @param {number} [options.requestTimeout] See `RemoteComponent`
+     * @param {number|null} [options.requestTimeout] See `RemoteComponent`
      * @param {import("./log.js").Logger} [options.logger] See `RemoteComponent`
      * @param {number} [options.unsubscribeDelay] The number of seconds to keep a subscription of `observe()` without observers (default: 1)
      */
@@ -877,7 +896,7 @@ export class RemoteConnection extends RemoteTransmitter {
      * @param {SampleTree} tree
      * @param {import("./path.js").Path} [path]
      * @param {Object} [options]
-     * @param {number} [options.timeout] The number of seconds to wait until the data is sent, including the time to connect
+     * @param {number|null} [options.timeout] The number of seconds to wait until the data is sent, including the time to connect
      * @returns {Promise<void>} Resolves once the data is sent
      */
     async accept(tree, path = [], { timeout } = {}) {

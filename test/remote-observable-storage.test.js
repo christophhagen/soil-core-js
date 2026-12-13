@@ -216,6 +216,17 @@ describe("Writing", () => {
         assert.equal((await result).newestValue.content, 1);
     });
 
+    test("A timeout of null doesn't expire", async () => {
+        const { connection, storage } = create({ requestTimeout: null });
+        const results = [storage.tree(["a"], { timeout: null }), storage.tree(["a"])];
+        await sleep(0.01);
+        for (const id of [1, 2]) connection.receive(Message.tree(SampleTree.value(id, 1), ["a"], { id, count: 1 }));
+        assert.deepStrictEqual((await Promise.all(results)).map((tree) => tree.newestValue.content), [1, 2]);
+        await assert.rejects(storage.tree(["a"], { timeout: -1 }), TypeError);
+        await assert.rejects(storage.write(["a"], 1, { timeout: NaN }), TypeError);
+        await assert.rejects(storage.write(["a"], 1, { timeout: "1" }), TypeError);
+    });
+
     test("Errors", async () => {
         const { connection, storage } = create();
         await assert.rejects(storage.write(["a"], () => {}), TypeError);
@@ -278,6 +289,33 @@ describe("Observation", () => {
         connection.take();
         connection.open();
         assert.deepStrictEqual(connection.sent.map(({ path, depth }) => [path, depth]), [[["a"], 2], [["b"], null]]);
+    });
+
+    test("Rules deleted while disconnected are cleared before restoring", async () => {
+        const { connection, storage } = create();
+        await storage.include(["a"]);
+        await storage.include(["b"], 1);
+        connection.drop();
+        await storage.deleteRules(["a"]);
+        connection.take();
+        connection.open();
+        // All rules are removed at the remote, since the deletion was not sent
+        assert.deepStrictEqual(connection.sent.map(({ type, path, depth }) => [type, path, depth]), [
+            ["clear", [], null], ["include", ["b"], 1],
+        ]);
+        // Only once
+        connection.drop();
+        connection.take();
+        connection.open();
+        assert.deepStrictEqual(connection.types, ["include"]);
+        // Also for the rules of observers removed while disconnected
+        const stop = storage.observe(["c"], () => {});
+        connection.drop();
+        stop();
+        await sleep(0.02);
+        connection.take();
+        connection.open();
+        assert.deepStrictEqual(connection.types, ["clear", "include"]);
     });
 
     test("Observers can be removed by callbacks, and errors are contained", (context) => {

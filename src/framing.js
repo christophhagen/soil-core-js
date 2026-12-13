@@ -155,6 +155,11 @@ export class SyncByteLengthFraming {
         return this.#ring.count;
     }
 
+    /** Discard the bytes of incomplete frames, e.g. when the stream was interrupted */
+    reset() {
+        this.#ring.clear();
+    }
+
     /**
      * Add the sync bytes and the length to a message.
      * @param {Uint8Array} message
@@ -261,13 +266,16 @@ export class StreamConnection {
     /** @type {import("./websocket-connection.js").ConnectionReceiver} */
     #receiver = {};
     #isOpen = false;
+    /** Indicate that the closing was reported to the receiver, so that it's only reported once */
+    #isClosed = false;
 
     /**
      * @param {Object} stream
      * @param {(bytes: Uint8Array) => (void|Promise<void>)} stream.write Write bytes to the stream
      * @param {() => void} [stream.close] Close the stream
      * @param {Object} [options]
-     * @param {SyncByteLengthFraming} [options.framing] The framing (default: `SyncByteLengthFraming` with the default options)
+     * @param {SyncByteLengthFraming} [options.framing] The framing (default: `SyncByteLengthFraming` with the default options).
+     *   Incomplete frames are discarded (with `reset()`, if provided) when the stream is opened or closed.
      * @param {{encode: Function, decode: Function}} [options.encoding] The message encoding (default: `BinaryEncoding`)
      * @param {import("./log.js").Logger} [options.logger] The logger for invalid messages (default: the default logger)
      */
@@ -293,18 +301,26 @@ export class StreamConnection {
     /** Report that the stream is open */
     didOpen() {
         if (this.#isOpen) return;
+        // Bytes of the previous stream can't be completed by the new one
+        this.#framing.reset?.();
         this.#isOpen = true;
+        this.#isClosed = false;
         this.#receiver.didOpen?.();
     }
 
     /**
      * Report that the stream was closed.
+     *
+     * Has no effect after the connection was closed permanently (by `close()`, or without `willReconnect`).
      * @param {Object} [options]
      * @param {boolean} [options.willReconnect] Indicate that the stream will be opened again (default: `false`)
      * @param {Error|null} [options.error] The reason for closing
      */
     didClose({ willReconnect = false, error = null } = {}) {
         this.#isOpen = false;
+        this.#framing.reset?.();
+        if (this.#isClosed) return;
+        if (!willReconnect) this.#isClosed = true;
         this.#receiver.didClose?.(willReconnect, error);
     }
 
@@ -345,11 +361,13 @@ export class StreamConnection {
         await this.#write(frame);
     }
 
-    /** Close the stream */
+    /** Close the stream. The receiver is notified once, also if the stream reports the closing with `didClose()`. */
     close() {
-        const wasOpen = this.#isOpen;
+        const wasClosed = this.#isClosed;
         this.#isOpen = false;
+        this.#isClosed = true;
+        this.#framing.reset?.();
         this.#close?.();
-        if (wasOpen) this.#receiver.didClose?.(false, null);
+        if (!wasClosed) this.#receiver.didClose?.(false, null);
     }
 }

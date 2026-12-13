@@ -74,12 +74,12 @@ export declare class RemoteComponent {
      * @param {MessageConnection} connection The connection, which should not be opened yet.
      *   It reports errors (e.g. of the authentication) as the second argument of `didClose`.
      * @param {Object} [options]
-     * @param {number} [options.requestTimeout] The number of seconds to wait for each operation, including the time to connect (default: 30).
+     * @param {number|null} [options.requestTimeout] The number of seconds to wait for each operation, including the time to connect (default: 30, `null`: no limit).
      *   Requests deliver the data received so far once the time is up, other operations fail if they could not be sent.
      * @param {import("./log.js").Logger} [options.logger] The logger for errors in callbacks and receivers (default: the default logger)
      */
     constructor(connection: MessageConnection, { requestTimeout, logger }?: {
-        requestTimeout?: number;
+        requestTimeout?: number | null;
         logger?: import("./log.js").Logger;
     });
     /** The logger for errors in callbacks and receivers */
@@ -115,8 +115,11 @@ export declare class RemoteComponent {
     [didReceiveData](_message: any): void;
     /** The connection was closed permanently */
     [didStop](): void;
-    /** Send a subscription message, which is restored after reconnecting if it can't be sent */
-    [sendRule](message: any): void;
+    /**
+     * Send a subscription message, which is restored after reconnecting if it can't be sent.
+     * @returns {boolean} `true` if the message was passed to the connection
+     */
+    [sendRule](message: any): boolean;
     /**
      * Send a message once connected, and wait for the response of a request.
      * @param {(id: number) => Message} createMessage Creates the message (again) when it is sent.
@@ -128,13 +131,13 @@ export declare class RemoteComponent {
 }
 export type RemoteStorageFunctions = import("./components.js").StorageFunctions & {
     tree(path: import("./path.js").Path, options?: import("./components.js").RequestOptions & {
-        timeout?: number;
+        timeout?: number | null;
     }): Promise<SampleTree>;
     accept(tree: SampleTree, path?: import("./path.js").Path, options?: {
-        timeout?: number;
+        timeout?: number | null;
     }): Promise<void>;
     delete(path: import("./path.js").Path, options?: import("./components.js").RequestOptions & {
-        timeout?: number;
+        timeout?: number | null;
     }): Promise<void>;
 };
 export type RemoteObservableFunctions = {
@@ -203,12 +206,12 @@ export declare class RemoteObservable extends RemoteObservable_base {
     /**
      * @param {MessageConnection} connection The connection, which should not be opened yet
      * @param {Object} [options]
-     * @param {number} [options.requestTimeout] See `RemoteComponent`
+     * @param {number|null} [options.requestTimeout] See `RemoteComponent`
      * @param {import("./log.js").Logger} [options.logger] See `RemoteComponent`
      * @param {number} [options.unsubscribeDelay] The number of seconds to keep a subscription of `observe()` without observers (default: 1)
      */
     constructor(connection: MessageConnection, options?: {
-        requestTimeout?: number;
+        requestTimeout?: number | null;
         logger?: import("./log.js").Logger;
         unsubscribeDelay?: number;
     });
@@ -224,12 +227,12 @@ export declare class RemoteObservableStorage extends RemoteObservableStorage_bas
     /**
      * @param {MessageConnection} connection The connection, which should not be opened yet
      * @param {Object} [options]
-     * @param {number} [options.requestTimeout] See `RemoteComponent`
+     * @param {number|null} [options.requestTimeout] See `RemoteComponent`
      * @param {import("./log.js").Logger} [options.logger] See `RemoteComponent`
      * @param {number} [options.unsubscribeDelay] The number of seconds to keep a subscription of `observe()` without observers (default: 1)
      */
     constructor(connection: MessageConnection, options?: {
-        requestTimeout?: number;
+        requestTimeout?: number | null;
         logger?: import("./log.js").Logger;
         unsubscribeDelay?: number;
     });
@@ -261,11 +264,11 @@ export declare class RemoteConnection extends RemoteTransmitter {
      * @param {SampleTree} tree
      * @param {import("./path.js").Path} [path]
      * @param {Object} [options]
-     * @param {number} [options.timeout] The number of seconds to wait until the data is sent, including the time to connect
+     * @param {number|null} [options.timeout] The number of seconds to wait until the data is sent, including the time to connect
      * @returns {Promise<void>} Resolves once the data is sent
      */
     accept(tree: SampleTree, path?: import("./path.js").Path, { timeout }?: {
-        timeout?: number;
+        timeout?: number | null;
     }): Promise<void>;
 }
 export {};

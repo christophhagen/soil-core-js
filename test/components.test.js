@@ -88,6 +88,54 @@ describe("Framing", () => {
         remote.close();
         assert.ok(!client.isOpen);
     });
+
+    test("Incomplete frames are discarded when the stream is interrupted", () => {
+        const instance = framing();
+        const encoding = new BinaryEncoding();
+        const frame = (value, path) => instance.encodeForStream(encoding.encode(Message.value(value, path)));
+        const connection = new StreamConnection({ write: () => {} }, { framing: instance, encoding });
+        const messages = recorder(connection);
+        connection.didOpen();
+        // The stream breaks within a frame
+        connection.receive(frame(0, ["lost"]).subarray(0, 6));
+        connection.didClose({ willReconnect: true });
+        assert.equal(instance.bufferedBytes, 0);
+        connection.didOpen();
+        for (const [value, name] of [[1, "a"], [2, "b"]]) connection.receive(frame(value, [name]));
+        assert.deepStrictEqual(messages.map(({ path, data }) => [path[0], data.newestValue.content]), [["a", 1], ["b", 2]]);
+        // Also when the stream reopens without reporting the interruption
+        connection.receive(frame(3, ["c"]).subarray(0, 6));
+        instance.reset();
+        assert.equal(instance.bufferedBytes, 0);
+    });
+
+    test("Closing is reported once", () => {
+        const events = [];
+        const create = () => {
+            // The stream reports its closing, as in the example of `StreamConnection`
+            const connection = new StreamConnection({ write: () => {}, close: () => connection.didClose() });
+            connection.setReceiver({ didOpen: () => events.push("open"), didClose: (willReconnect) => events.push(`close ${willReconnect}`) });
+            return connection;
+        };
+        const connection = create();
+        connection.didOpen();
+        connection.close();
+        assert.deepStrictEqual(events.splice(0), ["open", "close false"]);
+        // Closed by the stream first
+        const other = create();
+        other.didOpen();
+        other.didClose({ willReconnect: true });
+        other.didClose();
+        other.close();
+        assert.deepStrictEqual(events.splice(0), ["open", "close true", "close false"]);
+        // Closed before it was opened
+        create().close();
+        assert.deepStrictEqual(events.splice(0), ["close false"]);
+        // Reopened after closing
+        other.didOpen();
+        other.close();
+        assert.deepStrictEqual(events.splice(0), ["open", "close false"]);
+    });
 });
 
 describe("Hosting", () => {
@@ -177,6 +225,27 @@ describe("Hosting", () => {
         assert.deepStrictEqual(values.slice(-1), [2]);
         first.remote.close();
         second.remote.close();
+    });
+
+    test("Rules deleted while interrupted are removed at the host", async () => {
+        const observing = new ObservingStorage(new InMemoryStorage());
+        const [client, server] = LocalConnection.pair();
+        new HostedObservableStorage(observing, server);
+        const remote = new RemoteObservableStorage(client);
+        client.open();
+        await remote.include(["a"]);
+        await remote.include(["b"]);
+        await settle();
+        assert.equal(observing.rules.totalNumberOfRules, 2);
+        // The host keeps its rules while the connection is interrupted
+        client.interrupt();
+        await remote.deleteRules(["a"]);
+        client.open();
+        await settle();
+        assert.ok(!observing.isSubscribed(["a"]));
+        assert.ok(observing.isSubscribed(["b"]));
+        assert.equal(observing.rules.totalNumberOfRules, 1);
+        remote.close();
     });
 
     test("Split responses are collected by the requester", async () => {

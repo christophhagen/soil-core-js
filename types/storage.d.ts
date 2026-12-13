@@ -10,7 +10,7 @@ import { SampleTree } from "./sample-tree.js";
  */
 export declare function selectSamples(samples: import("./sample-tree.js").Sample[], start: number | null, end: number | null, limit: number | null): import("./sample-tree.js").Sample[];
 /**
- * Store a tree at a node, setting the current time for samples without timestamp.
+ * Store a tree at a node, setting the current time for samples without timestamp (see `currentTime()`).
  * @param {SampleTree} node The node of the storage, which is modified
  * @param {SampleTree} tree
  */

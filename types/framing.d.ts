@@ -71,6 +71,8 @@ export declare class SyncByteLengthFraming {
     });
     /** The number of received bytes that are not yet part of a complete frame */
     get bufferedBytes(): any;
+    /** Discard the bytes of incomplete frames, e.g. when the stream was interrupted */
+    reset(): void;
     /**
      * Add the sync bytes and the length to a message.
      * @param {Uint8Array} message
@@ -110,7 +112,8 @@ export declare class StreamConnection {
      * @param {(bytes: Uint8Array) => (void|Promise<void>)} stream.write Write bytes to the stream
      * @param {() => void} [stream.close] Close the stream
      * @param {Object} [options]
-     * @param {SyncByteLengthFraming} [options.framing] The framing (default: `SyncByteLengthFraming` with the default options)
+     * @param {SyncByteLengthFraming} [options.framing] The framing (default: `SyncByteLengthFraming` with the default options).
+     *   Incomplete frames are discarded (with `reset()`, if provided) when the stream is opened or closed.
      * @param {{encode: Function, decode: Function}} [options.encoding] The message encoding (default: `BinaryEncoding`)
      * @param {import("./log.js").Logger} [options.logger] The logger for invalid messages (default: the default logger)
      */
@@ -133,6 +136,8 @@ export declare class StreamConnection {
     didOpen(): void;
     /**
      * Report that the stream was closed.
+     *
+     * Has no effect after the connection was closed permanently (by `close()`, or without `willReconnect`).
      * @param {Object} [options]
      * @param {boolean} [options.willReconnect] Indicate that the stream will be opened again (default: `false`)
      * @param {Error|null} [options.error] The reason for closing
@@ -153,6 +158,6 @@ export declare class StreamConnection {
      * @throws {SoilEncodingError} if the message can't be encoded, or is too large for a frame
      */
     send(message: import("./message.js").Message): Promise<void>;
-    /** Close the stream */
+    /** Close the stream. The receiver is notified once, also if the stream reports the closing with `didClose()`. */
     close(): void;
 }

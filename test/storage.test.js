@@ -195,6 +195,30 @@ describe("In-memory storage", () => {
         assert.equal(storage.valueSync(["b"]), null);
     });
 
+    test("Samples stored within the same millisecond are kept", (context) => {
+        const millisecond = 1_700_000_000_123;
+        context.mock.method(Date, "now", () => millisecond);
+        const storage = new InMemoryStorage();
+        for (const value of [1, 2, 3]) storage.acceptSync(SampleTree.value(value), ["a"]);
+        const samples = storage.samplesSync(["a"]);
+        assert.deepStrictEqual(values(samples), [1, 2, 3]);
+        // Microsecond steps, within the current millisecond
+        assert.deepStrictEqual(samples.map(({ time }) => Math.round(time * 1e6 - millisecond * 1e3)), [0, 1, 2]);
+        assert.equal(storage.valueSync(["a"]).content, 3);
+        assert.equal(storage.treeSync(["a"]).currentValue.content, 3);
+        assert.deepStrictEqual(storage.treeSync([], { limit: 1 }).toJS(), { a: 3 });
+        assert.deepStrictEqual(Object.fromEntries(Array.from(storage.childValues([]), ([name, value]) => [name, value.content])), { a: 3 });
+        // A newer sample (e.g. in the future) doesn't change the time of the current one
+        storage.acceptSync(SampleTree.value(4, 2e9), ["b"]);
+        storage.acceptSync(SampleTree.value(5), ["b"]);
+        assert.deepStrictEqual(storage.samplesSync(["b"]).map(({ time }) => time), [millisecond / 1000, 2e9]);
+        // At most 1000 samples are kept apart within a millisecond, later ones replace the sample at the current time
+        for (let index = 0; index < 1000; index += 1) storage.acceptSync(SampleTree.value(index), ["c"]);
+        storage.acceptSync(SampleTree.value("last"), ["c"]);
+        assert.equal(storage.samplesSync(["c"]).length, 1000);
+        assert.ok(storage.samplesSync(["c"]).every(({ time }) => time < (millisecond + 1) / 1000));
+    });
+
     test("Trees", async () => {
         const storage = new InMemoryStorage();
         await storage.writeTree(["r"], { a: 1, b: { c: 2, d: 3 } }, { time: 1 });

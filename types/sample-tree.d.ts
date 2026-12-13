@@ -80,6 +80,7 @@ export declare class SampleTree {
      * The sample at this node that is valid at the current time, or `null`.
      *
      * This is the newest sample that is not in the future, or a sample without timestamp (which represents the current time).
+     * Samples within the current millisecond are not in the future, since they may have been stored with a higher precision.
      * @returns {Sample|null}
      */
     get currentSample(): Sample | null;

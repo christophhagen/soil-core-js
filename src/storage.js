@@ -2,8 +2,8 @@ import { checkReceiver, checkRequest, checkRule, distribute, withStorageFunction
 import { getDefaultLogger } from "./log.js";
 import { checkLimit, checkPath } from "./path.js";
 import { PathRules } from "./path-rules.js";
-import { SampleTree } from "./sample-tree.js";
-import { now, toSeconds } from "./time.js";
+import { Sample, SampleTree } from "./sample-tree.js";
+import { endOfNow, toSeconds } from "./time.js";
 
 // MARK: Storage operations on trees
 
@@ -76,17 +76,37 @@ export function selectSamples(samples, start, end, limit) {
 }
 
 /**
- * Store a tree at a node, setting the current time for samples without timestamp.
+ * Store a tree at a node, setting the current time for samples without timestamp (see `currentTime()`).
  * @param {SampleTree} node The node of the storage, which is modified
  * @param {SampleTree} tree
  */
 export function saveTree(node, tree) {
     for (const sample of tree.samples) {
-        insertSample(node.samples, sample.withTimeSet());
+        insertSample(node.samples, sample.time === null ? new Sample(sample.value, currentTime(node.samples)) : sample);
     }
     for (const [name, child] of tree.children) {
         saveTree(childNode(node, name), child);
     }
+}
+
+/**
+ * The timestamp for a new sample without timestamp at a node.
+ *
+ * `Date.now()` only has millisecond precision (soil-core-swift uses microseconds), so samples stored
+ * within the same millisecond would replace each other. A sample is therefore placed one microsecond
+ * after the newest sample if that one is in the current millisecond. Microseconds are kept by soil-core-swift,
+ * and the time stays within the current millisecond, so that `endOfNow()` includes it.
+ * @param {import("./sample-tree.js").Sample[]} samples The samples of the node, sorted by time
+ * @returns {number}
+ */
+function currentTime(samples) {
+    const millisecond = Date.now();
+    const time = millisecond / 1000;
+    const newest = samples.at(-1)?.time;
+    if (newest === undefined || newest < time) return time;
+    const next = Math.round(newest * 1e6 + 1) / 1e6;
+    // Newer samples (e.g. in the future, or more than 1000 in a millisecond) don't change the current time
+    return next < (millisecond + 1) / 1000 ? next : time;
 }
 
 /** Insert a sample into the sorted samples of a node, replacing a sample with the same timestamp */
@@ -226,14 +246,9 @@ export class InMemoryStorage extends withStorageFunctions(Object) {
     /** Delete data, see `delete()` */
     deleteSync(path, options) {
         const request = checkRequest(options);
-        path = checkPath(path);
-        const parents = [this.#root];
-        for (const name of path) {
-            const child = parents.at(-1).children.get(name);
-            if (!child) return;
-            parents.push(child);
-        }
-        deleteFromTree(parents.at(-1), request);
+        const node = this.#root.node(checkPath(path));
+        // As in soil-core-swift, only empty nodes below the path are removed, the node at the path is kept
+        if (node) deleteFromTree(node, request);
     }
 
     /**
@@ -244,7 +259,7 @@ export class InMemoryStorage extends withStorageFunctions(Object) {
      * @returns {import("./sample-tree.js").Sample|null}
      */
     sampleSync(path, { before } = {}) {
-        return this.treeSync(path, { to: toSeconds(before) ?? now(), limit: 1, depth: 0 }).newestSample;
+        return this.treeSync(path, { to: toSeconds(before) ?? endOfNow(), limit: 1, depth: 0 }).newestSample;
     }
 
     /**
@@ -278,7 +293,7 @@ export class InMemoryStorage extends withStorageFunctions(Object) {
      * @returns {Map<string, import("./value.js").Value>}
      */
     childValues(path, { before } = {}) {
-        const tree = this.treeSync(path, { to: toSeconds(before) ?? now(), limit: 1, depth: 1 });
+        const tree = this.treeSync(path, { to: toSeconds(before) ?? endOfNow(), limit: 1, depth: 1 });
         const result = new Map();
         for (const [name, child] of tree.children) {
             if (child.newestValue) result.set(name, child.newestValue);

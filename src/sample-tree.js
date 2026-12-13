@@ -1,5 +1,5 @@
 import { checkPath, normalizeName } from "./path.js";
-import { now, toSeconds } from "./time.js";
+import { endOfNow, now, toSeconds } from "./time.js";
 import { isMapLike, Value } from "./value.js";
 
 /** A value with a timestamp */
@@ -158,10 +158,11 @@ export class SampleTree {
      * The sample at this node that is valid at the current time, or `null`.
      *
      * This is the newest sample that is not in the future, or a sample without timestamp (which represents the current time).
+     * Samples within the current millisecond are not in the future, since they may have been stored with a higher precision.
      * @returns {Sample|null}
      */
     get currentSample() {
-        const time = now();
+        const time = endOfNow();
         let result = null;
         for (const sample of this.samples) {
             if (sample.time === null) return sample;
