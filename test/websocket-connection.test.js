@@ -41,6 +41,12 @@ class FakeSocket {
         this.onclose?.({ code: 1006, reason: "" });
     }
 
+    /** The connection attempt fails with an error, but without a close event (as in Node.js 22) */
+    failWithoutClose() {
+        this.readyState = 3;
+        this.onerror?.({});
+    }
+
     /** The server closes an open connection */
     drop(code = 1001, reason = "Going away") {
         this.readyState = 3;
@@ -232,6 +238,33 @@ describe("WebSocket connection", () => {
         connection.open();
         assert.equal(FakeSocket.sockets.length, 2);
         connection.close();
+    });
+
+    test("Errors without a close event close the connection", (context) => {
+        const advance = mockTimers(context);
+        const { connection, events, socket } = create({ reconnect: false });
+        connection.open();
+        socket().failWithoutClose();
+        assert.equal(events.length, 0);
+        advance(0);
+        const { willReconnect, error } = events.at(-1);
+        assert.ok(!willReconnect);
+        assert.equal(error.message, "Unable to connect to ws://example.com/soil (code 1006)");
+        assert.equal(error.wasOpen, false);
+        // A close event after the error is ignored
+        socket().fail();
+        assert.equal(events.length, 1);
+    });
+
+    test("A close event after an error is reported once", (context) => {
+        const advance = mockTimers(context);
+        const { connection, events, socket } = create({ reconnect: false });
+        connection.open();
+        socket().accept();
+        socket().onerror({});
+        socket().drop(1011, "");
+        advance(0);
+        assert.deepEqual(events.slice(1).map((event) => event.error.message), ["The connection was lost (code 1011)"]);
     });
 
     test("Invalid URLs fail when opening", () => {

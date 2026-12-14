@@ -172,7 +172,6 @@ export class WebSocketConnection {
         socket.onmessage = (event) => {
             if (socket === this.#socket) this.#didReceive(event.data);
         };
-        // Errors are always followed by a close event
         socket.onclose = (event) => {
             if (socket !== this.#socket) return;
             if (this.#handshake) {
@@ -181,6 +180,24 @@ export class WebSocketConnection {
             } else {
                 this.#didClose(this.#closeError(event));
             }
+        };
+        // Errors should be followed by a close event, but some implementations don't send one
+        // (e.g. Node.js 22 when the connection can't be established), so the socket is treated as closed abnormally.
+        socket.onerror = () => {
+            setTimeout(() => {
+                if (socket !== this.#socket) return;
+                try {
+                    socket.onclose = null;
+                    socket.close();
+                } catch {
+                    // Already closed
+                }
+                if (this.#handshake) {
+                    this.#handshake.finish(new SoilAuthenticationError("connectionClosed"));
+                } else {
+                    this.#didClose(this.#closeError({ code: 1006 }));
+                }
+            }, 0);
         };
     }
 
