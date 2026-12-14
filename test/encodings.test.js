@@ -90,6 +90,29 @@ describe("Message encodings", () => {
             assert.throws(() => encoding.decode(new Uint8Array(bytes)), SoilEncodingError, hex(bytes.slice(0, 10)));
         }
         assert.throws(() => encoding.encode(new Message({ type: MessageType.request, time: Infinity })), SoilEncodingError);
+        // Only binary data can be decoded
+        for (const data of ["text", null, [0x00, 0x00]]) {
+            assert.throws(() => encoding.decode(data), { name: "SoilEncodingError", message: /ArrayBuffer/ });
+        }
+        assert.ok(encoding.decode(new Uint8Array([0x00, 0x00, 0x00]).buffer).equals(new Message({})));
+    });
+
+    test("Large binary messages", () => {
+        const encoding = new BinaryEncoding();
+        // Lengths and counts with multi-byte varints, and messages larger than the initial buffer
+        const children = new Map(Array.from({ length: 300 }, (_, index) => [`n${index}`, SampleTree.value("x".repeat(index), index)]));
+        for (const message of [
+            new Message({ path: ["a"], data: new SampleTree([], children), count: 1000, id: 2 ** 40 }),
+            Message.value(new Uint8Array(100_000).fill(7), ["blob"]),
+            new Message({ type: MessageType.request, path: Array(200).fill("p"), depth: 2 ** 31, count: 2 ** 31 - 1 }),
+        ]) {
+            const bytes = encoding.encode(message);
+            assert.ok(encoding.decode(bytes).equals(message));
+        }
+        // Lengths of 128 and more use two bytes: 300 = 0b10_0101100 → AC 02
+        const data = new BinaryValueEncoding().encode(new Uint8Array(300));
+        assert.equal(hex(data.subarray(0, 3)), "04 ac 02");
+        assert.equal(data.length, 303);
     });
 
     test("Compact JSON format", () => {
@@ -151,6 +174,10 @@ describe("Value encodings", () => {
             const data = new Uint8Array(bytes);
             assert.throws(() => type ? encoding.decodeContent(data, type) : encoding.decode(data), SoilEncodingError, hex(bytes.slice(0, 10)));
         }
+        // Values that can't be converted fail to encode
+        assert.throws(() => encoding.encode(() => {}), SoilEncodingError);
+        assert.throws(() => encoding.encodeContent(Symbol("x")), SoilEncodingError);
+        assert.throws(() => encoding.decodeContent(new Uint8Array(), "unknown"), TypeError);
     });
 
     test("JSON formats", () => {
@@ -170,6 +197,8 @@ describe("Value encodings", () => {
             ['["integer",1,2]', undefined], ['["integer",1] 2', undefined], ["1 2", "integer"], ['"x"', "list"]]) {
             assert.throws(() => type ? json.decodeContent(text, type) : json.decode(text), SoilEncodingError, text);
         }
+        assert.throws(() => json.encode(() => {}), SoilEncodingError);
+        assert.throws(() => compact.encodeContent(new WeakMap()), SoilEncodingError);
         // The content matches the message encoding
         const value = Value.map({ a: [1, Value.double(Infinity)], b: new Uint8Array([1]) });
         assert.ok(new JsonEncoding().encode(Message.value(value, [])).includes(`"value":${json.encodeContent(value)}`));

@@ -687,6 +687,44 @@ describe("Handshake", () => {
         storage.close();
     });
 
+    test("A connection that closes right after the acceptance is not opened", async () => {
+        const storage = create("wss://example.com/soil", new TokenAuthentication("secret"));
+        const statuses = [];
+        storage.onStatus((status, error) => statuses.push([status, error?.name ?? null]));
+        const first = await FakeSocket.nextSocket();
+        await first.next();
+        assert.deepStrictEqual(await first.nextFields(), { type: "accepted" });
+        // Closing, before the close event is delivered
+        first.reply({ type: "accepted" });
+        first.readyState = 2;
+        const second = await FakeSocket.nextSocket();
+        assert.deepStrictEqual(statuses, [["connecting", null], ["connecting", "SoilConnectionError"]]);
+        await second.next();
+        await confirm(second);
+        await settle();
+        assert.equal(storage.status, "connected");
+        storage.close();
+    });
+
+    test("A rejection that can't be sent still closes the connection", async () => {
+        const storage = create("ws://example.com/soil", new SharedKeyAuthentication({ identity: "sensor", key: randomBytes(32), remoteIdentity: "server" }));
+        const read = storage.currentValue(["a"]);
+        const socket = await FakeSocket.nextSocket();
+        // The socket fails when the client sends the rejection
+        const send = socket.send.bind(socket);
+        socket.send = (data) => {
+            if (encoding.decode(data).data.node(["type"])?.newestValue.content === "rejected") throw new Error("Closed");
+            send(data);
+        };
+        socket.reply({ type: "hello", identity: "server", nonce: randomBytes(32) });
+        await socket.nextFields();
+        socket.reply({ type: "proof", proof: randomBytes(32) });
+        assert.equal((await socket.nextFields()).type, "proof");
+        await assert.rejects(read, { reason: "invalidCredentials" });
+        assert.equal(storage.status, "closed");
+        assert.equal(socket.readyState, 3);
+    });
+
     test("Data at the root path is not a handshake message", async () => {
         const storage = create("ws://localhost/soil", null);
         const received = [];

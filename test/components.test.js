@@ -4,7 +4,7 @@ import {
     BinaryEncoding, ByteRingBuffer, CompactJsonEncoding, DataMessageSplitter, HostedObservable, HostedObservableStorage,
     HostedStorage, InMemoryStorage, JsonEncoding, LocalConnection, Message, ObservingStorage, RemoteConnection,
     RemoteObservable, RemoteObservableStorage, RemoteStorage, RemoteTransmitter, SampleTree, SharedObservingStorage,
-    StreamConnection, SyncByteLengthFraming,
+    SoilConnectionError, SoilEncodingError, StreamConnection, SyncByteLengthFraming,
 } from "../src/index.js";
 
 const sleep = (seconds) => new Promise((resolve) => setTimeout(resolve, seconds * 1000));
@@ -107,6 +107,39 @@ describe("Framing", () => {
         connection.receive(frame(3, ["c"]).subarray(0, 6));
         instance.reset();
         assert.equal(instance.bufferedBytes, 0);
+    });
+
+    test("Invalid framing options", () => {
+        assert.throws(() => new SyncByteLengthFraming({ syncBytes: [] }), RangeError);
+        for (const maxPayloadLength of [0, 65_536, 1.5]) {
+            assert.throws(() => new SyncByteLengthFraming({ maxPayloadLength }), RangeError);
+        }
+        assert.throws(() => new ByteRingBuffer(0), RangeError);
+        assert.throws(() => new StreamConnection({}), TypeError);
+        // Custom sync bytes
+        const custom = new SyncByteLengthFraming({ syncBytes: [1, 2, 3] });
+        assert.deepStrictEqual(frames(custom, [9, 1, 2], [3, 0, 1, 5]), [[5]]);
+    });
+
+    test("Sending over a stream", async () => {
+        const written = [];
+        const connection = new StreamConnection({ write: (bytes) => { written.push(bytes); } }, {
+            framing: new SyncByteLengthFraming({ maxPayloadLength: 30 }), encoding: new JsonEncoding(),
+        });
+        await assert.rejects(connection.send(Message.value(1, [])), SoilConnectionError);
+        connection.didOpen();
+        // Text encodings are sent as UTF-8
+        await connection.send(Message.value(1, []));
+        assert.equal(new TextDecoder().decode(written[0].subarray(4)), '{"type":"integer","value":1}');
+        await assert.rejects(connection.send(Message.value("too long for a frame of 30 bytes", [])), { name: "SoilEncodingError", message: /frame/ });
+        assert.equal(written.length, 1);
+        // Invalid frames are logged and dropped
+        const logged = [];
+        const receiving = new StreamConnection({ write: () => {} }, { logger: { error: (...parts) => logged.push(parts) } });
+        const messages = recorder(receiving);
+        receiving.receive(framing().encodeForStream(new Uint8Array([0xFF])).buffer);
+        assert.equal(messages.length, 0);
+        assert.equal(logged[0][0], "Ignored invalid message");
     });
 
     test("Closing is reported once", () => {
@@ -227,6 +260,59 @@ describe("Hosting", () => {
         second.remote.close();
     });
 
+    test("Hosted components provide direct access to the storage", async () => {
+        const observing = new ObservingStorage(new InMemoryStorage());
+        for (const Hosted of [HostedStorage, HostedObservableStorage]) {
+            const [, server] = LocalConnection.pair();
+            const hosted = new Hosted(observing, server);
+            await hosted.accept(SampleTree.value(Hosted.name, 1), ["a"]);
+            assert.equal((await hosted.tree(["a"])).newestValue.content, Hosted.name);
+            await hosted.delete(["a"]);
+            assert.ok((await hosted.tree(["a"])).isEmpty);
+        }
+    });
+
+    test("Failures of hosted components are logged", async () => {
+        const logged = [];
+        const logger = { error: (...parts) => logged.push(parts) };
+        /** A connection which fails to send with an error */
+        const failing = (error) => ({ setReceiver() {}, send() { throw error; } });
+        const storage = new InMemoryStorage();
+        await storage.write(["a"], 1, { time: 1 });
+
+        // Lost responses are not reported, since the client repeats the request
+        await new HostedStorage(storage, failing(new SoilConnectionError("Closed")), { logger }).acceptMessage(Message.request(["a"], { id: 1 }));
+        assert.equal(logged.length, 0);
+        await new HostedStorage(storage, failing(new SoilEncodingError("Invalid")), { logger }).acceptMessage(Message.request(["a"], { id: 1 }));
+        assert.deepStrictEqual(logged.splice(0).map(([text, error]) => [text, error.name]), [["Failed to process a message", "SoilEncodingError"]]);
+        // Storage errors
+        const broken = { accept: async () => { throw new Error("Full"); }, setReceiver() {}, include: async () => { throw new Error("No rules"); } };
+        await new HostedStorage(broken, failing(null), { logger }).acceptMessage(Message.value(1, ["a"]));
+        await new HostedObservable(broken, failing(null), { logger }).acceptMessage(Message.include(["a"]));
+        assert.deepStrictEqual(logged.splice(0).map(([, error]) => error.message), ["Full", "No rules"]);
+
+        // Updates of an observable are dropped while the connection is closed, other errors are reported to the observable
+        const observable = new ObservingStorage(storage);
+        await new HostedObservable(observable, failing(new SoilConnectionError("Closed"))).accept(SampleTree.value(1), ["a"]);
+        await assert.rejects(new HostedObservable(observable, failing(new SoilEncodingError("Invalid"))).accept(SampleTree.value(1)), SoilEncodingError);
+    });
+
+    test("Hosted observables stop receiving data when the connection is closed", () => {
+        for (const Hosted of [HostedObservable, HostedObservableStorage]) {
+            const observing = new ObservingStorage(new InMemoryStorage());
+            const [client, server] = LocalConnection.pair();
+            new Hosted(observing, server);
+            const receiver = observing.getReceiver();
+            assert.ok(receiver);
+            client.open();
+            client.interrupt();
+            assert.equal(observing.getReceiver(), receiver);
+            client.open();
+            client.close();
+            assert.equal(observing.getReceiver(), null);
+        }
+    });
+
     test("Rules deleted while interrupted are removed at the host", async () => {
         const observing = new ObservingStorage(new InMemoryStorage());
         const [client, server] = LocalConnection.pair();
@@ -275,6 +361,42 @@ describe("Hosting", () => {
         await settle();
         assert.deepStrictEqual(forwarded.map(({ path, id, count }) => [path.join("/"), id, count]),
             [["a", 3, 3], ["a/b", 3, 3], ["a/c", 3, 3], ["x", null, null], ["e", 4, 1]]);
+    });
+
+    test("Splitters forward the events of the connection, and drop incomplete responses", async () => {
+        const [observer, other] = LocalConnection.pair();
+        const forwarded = recorder(observer);
+        const splitter = new DataMessageSplitter(other);
+        const events = [];
+        splitter.setReceiver({
+            didOpen: () => events.push("open"),
+            didClose: (willReconnect) => events.push(`close ${willReconnect}`),
+            didReceive: (message) => events.push(message.path.join("/")),
+        });
+        assert.ok(!splitter.isOpen);
+        splitter.open();
+        assert.ok(splitter.isOpen);
+        observer.send(Message.value(1, ["in"]));
+        await settle();
+
+        // The first message of a response is sent before the interruption, and the request is repeated after reconnecting
+        await splitter.send(Message.tree(SampleTree.value(1), ["a"], { id: 1, count: 2 }));
+        await settle();
+        assert.equal(forwarded.length, 0);
+        observer.interrupt();
+        splitter.open();
+        // The repeated response is not combined with the incomplete one
+        await splitter.send(Message.tree(SampleTree.value(2), ["b"], { id: 1, count: 1 }));
+        await settle();
+        assert.deepStrictEqual(forwarded.map(({ path, id, count }) => [path.join("/"), id, count]), [["b", 1, 1]]);
+
+        // Closing drops incomplete responses as well
+        await splitter.send(Message.tree(SampleTree.value(4), ["d"], { id: 2, count: 2 }));
+        splitter.close();
+        assert.ok(!splitter.isOpen);
+        assert.deepStrictEqual(events, ["open", "in", "close true", "open", "close false"]);
+        // Messages without a receiver are forwarded to an empty receiver
+        new DataMessageSplitter(LocalConnection.pair()[0]).setReceiver({});
     });
 });
 
